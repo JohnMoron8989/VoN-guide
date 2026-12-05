@@ -96,6 +96,20 @@
     map.get(key).push(value);
   }
 
+  var THUMB_DIRS = { portrait: 'assets/thumbs/portraits/', map: 'assets/thumbs/maps/' };
+
+  function thumb(kind, name) {
+    var directory = THUMB_DIRS[kind];
+    if (!directory || name === null || name === undefined || String(name) === '') return null;
+    var value = String(name);
+    if (kind === 'portrait') {
+      value = value.replace(/^assets\/icons\//, '').replace(/^spr_picture_/, '').replace(/\.png$/i, '');
+      return directory + value + '-sq.webp';
+    }
+    value = value.replace(/^assets\/maps\//, '').replace(/\.png$/i, '');
+    return directory + value + '.webp';
+  }
+
   return {
     normalizeSearch: normalizeSearch,
     isRaw: isRaw,
@@ -108,6 +122,7 @@
     safeGet: safeGet,
     safeSet: safeSet,
     safeRemove: safeRemove,
-    mapPush: mapPush
+    mapPush: mapPush,
+    thumb: thumb
   };
 });
