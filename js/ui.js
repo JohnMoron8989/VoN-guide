@@ -7,6 +7,29 @@
   var lastFocus = null;
   var openDialog = null;
   var placeChipId = 0;
+  var openSheet = null;
+  var sheetLastFocus = null;
+  var sheetId = 0;
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+
+  var ICONS = {
+    moon: '<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/>',
+    search: '<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 3v2M12 19v2M3 12h2M19 12h2M5.6 5.6 7 7M17 17l1.4 1.4M5.6 18.4 7 17M17 7l1.4-1.4"/>',
+    home: '<path d="M4 11 12 4l8 7v9H4z"/>',
+    users: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/>',
+    fish: '<path d="M3 12c4-6 11-6 15 0-4 6-11 6-15 0z"/><path d="M18 12l3-3v6z"/>',
+    map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/>',
+    more: '<circle cx="6" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="18" cy="12" r="1.2"/>',
+    chev: '<path d="m9 6 6 6-6 6"/>',
+    arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
+    heart: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/>',
+    pot: '<path d="M4 11h16v5a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M8 7c0-1.5 1-1.5 1-3M13 7c0-1.5 1-1.5 1-3"/>',
+    scroll: '<path d="M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z"/><path d="M7 4a2 2 0 0 0-2 2v1h2M10 9h6M10 13h6"/>',
+    cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+    x: '<path d="M6 6l12 12M18 6 6 18"/>',
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'
+  };
 
   function t(key, params) { return i18n.t(key, params); }
 
@@ -38,6 +61,23 @@
 
   function heading(level, text, className) {
     return el('h' + level, { className: className || '' }, text);
+  }
+
+  function icon(name, size) {
+    var dimension = size || 24;
+    var svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('width', String(dimension));
+    svg.setAttribute('height', String(dimension));
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.5');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('focusable', 'false');
+    svg.innerHTML = ICONS[name] || '';
+    return svg;
   }
 
   function link(href, label, className) {
@@ -327,6 +367,88 @@
     if (initial) initial.focus();
   }
 
+  function closeSheet() {
+    if (!openSheet) return;
+    var overlay = openSheet;
+    var onClose = overlay.__onClose;
+    openSheet = null;
+    overlay.remove();
+    document.body.classList.remove('sheet-open');
+    if (sheetLastFocus && document.contains(sheetLastFocus)) sheetLastFocus.focus();
+    sheetLastFocus = null;
+    if (typeof onClose === 'function') onClose();
+  }
+
+  function sheet(config) {
+    closeSheet();
+    config = config || {};
+    sheetLastFocus = document.activeElement;
+    var title = config.title || '';
+    var titleId = 'sheet-title-' + (++sheetId);
+    var closeButton = button(t('common.close'), function () { closeSheet(); }, { className: 'sheet-close icon-button' });
+    closeButton.replaceChildren(icon('x', 20));
+    closeButton.setAttribute('aria-label', t('common.close'));
+    var grab = el('div', { className: 'sheet-grab', 'aria-hidden': 'true' }, el('span', {}));
+    var panel = el('div', {
+      className: 'sheet-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1'
+    }, [
+      grab,
+      el('div', { className: 'sheet-header' }, [heading(2, title, 'sheet-title'), closeButton]),
+      el('div', { className: 'sheet-body' }, config.content || null)
+    ]);
+    panel.querySelector('.sheet-title').id = titleId;
+    var overlay = el('div', {
+      className: 'sheet-overlay',
+      onMouseDown: function (event) { if (event.target === overlay) closeSheet(); }
+    }, panel);
+    overlay.__onClose = config.onClose;
+    overlay.addEventListener('keydown', function (event) {
+      if (event.key === 'Escape') { event.preventDefault(); closeSheet(); return; }
+      if (event.key !== 'Tab') return;
+      var focusable = Array.from(panel.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'));
+      if (!focusable.length) { event.preventDefault(); panel.focus(); return; }
+      var first = focusable[0];
+      var last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    });
+    var drag = { active: false, startY: 0, distance: 0 };
+    function resetDrag() {
+      panel.style.transform = '';
+      panel.style.transition = '';
+      drag.active = false;
+      drag.distance = 0;
+    }
+    panel.querySelectorAll('.sheet-grab, .sheet-header').forEach(function (handle) {
+      handle.addEventListener('pointerdown', function (event) {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        drag.active = true;
+        drag.startY = event.clientY;
+        drag.distance = 0;
+        panel.style.transition = 'none';
+      });
+    });
+    panel.addEventListener('pointermove', function (event) {
+      if (!drag.active) return;
+      drag.distance = Math.max(0, event.clientY - drag.startY);
+      panel.style.transform = 'translateY(' + drag.distance + 'px)';
+    });
+    function endDrag() {
+      if (!drag.active) return;
+      var shouldClose = drag.distance > 90;
+      resetDrag();
+      if (shouldClose) closeSheet();
+    }
+    panel.addEventListener('pointerup', endDrag);
+    panel.addEventListener('pointercancel', endDrag);
+    document.body.appendChild(overlay);
+    document.body.classList.add('sheet-open');
+    openSheet = overlay;
+    var initial = panel.querySelector('.sheet-close') || panel.querySelector('button,a,input,[tabindex="0"]');
+    if (initial) initial.focus();
+    return { close: closeSheet, panel: panel };
+  }
+
   function relationList(entries, render, emptyKind) {
     if (!entries || !entries.length) return emptyState(emptyKind || 'notYet');
     return el('ul', { className: 'relation-list' }, entries.map(function (entry) { return el('li', {}, render(entry)); }));
@@ -412,6 +534,6 @@
     tooltip: tooltip, reactionLabel: reactionLabel, reactionBadge: reactionBadge, spriteImage: spriteImage, itemChip: itemChip, placeChips: placeChips,
     emptyState: emptyState, notice: notice, datasetNotice: datasetNotice, field: field, tabs: tabs, collapsible: collapsible,
     pager: pager, table: table, showDialog: showDialog, closeDialog: closeCurrentDialog, showItem: showItem, timeText: timeText,
-    fishingRequirements: fishingRequirements
+    fishingRequirements: fishingRequirements, icon: icon, sheet: sheet, closeSheet: closeSheet, ICONS: ICONS
   };
 })(window);
