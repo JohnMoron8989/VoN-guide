@@ -27,6 +27,8 @@
     pot: '<path d="M4 11h16v5a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M8 7c0-1.5 1-1.5 1-3M13 7c0-1.5 1-1.5 1-3"/>',
     scroll: '<path d="M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z"/><path d="M7 4a2 2 0 0 0-2 2v1h2M10 9h6M10 13h6"/>',
     cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
+    grid: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
+    sliders: '<path d="M4 7h9M18 7h2M4 17h2M10 17h10"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="7.5" cy="17" r="2.2"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
     clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'
   };
@@ -232,6 +234,66 @@
     wrapper.appendChild(list);
     return wrapper;
   }
+
+  function segmented(config) {
+    config = config || {};
+    var options = config.options || [];
+    var wrapper = el('div', {
+      className: 'segmented' + (config.className ? ' ' + config.className : ''),
+      role: 'radiogroup',
+      'aria-label': config.label || null
+    });
+    var buttons = [];
+    function setValue(value) {
+      buttons.forEach(function (buttonNode) {
+        var active = String(buttonNode.__segmentedValue) === String(value);
+        buttonNode.classList.toggle('is-selected', active);
+        buttonNode.setAttribute('aria-checked', String(active));
+        buttonNode.setAttribute('tabindex', active ? '0' : '-1');
+      });
+      wrapper.__segmentedValue = value;
+    }
+    function choose(value, focus, notify) {
+      setValue(value);
+      if (focus) {
+        var target = buttons.find(function (buttonNode) { return String(buttonNode.__segmentedValue) === String(value); });
+        if (target) target.focus();
+      }
+      if (notify && typeof config.onChange === 'function') config.onChange(value);
+    }
+    options.forEach(function (option, index) {
+      var buttonNode = el('button', {
+        type: 'button',
+        className: 'segmented-option' + (String(option.value) === String(config.value) ? ' is-selected' : ''),
+        role: 'radio',
+        'aria-checked': String(String(option.value) === String(config.value)),
+        tabindex: String(option.value) === String(config.value) ? '0' : '-1',
+        'data-focus': option.focusKey || null,
+        onClick: function () { choose(option.value, false, true); },
+        onKeydown: function (event) {
+          var next = null;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % options.length;
+          else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
+          else if (event.key === 'Home') next = 0;
+          else if (event.key === 'End') next = options.length - 1;
+          if (next === null) return;
+          event.preventDefault();
+          var target = buttons[next];
+          target.focus();
+          choose(options[next].value, false, true);
+        }
+      }, [
+        option.icon ? icon(option.icon, option.iconSize || 16) : null,
+        el('span', {}, option.label)
+      ]);
+      buttonNode.__segmentedValue = option.value;
+      buttons.push(buttonNode);
+      wrapper.appendChild(buttonNode);
+    });
+    wrapper.setValue = function (value) { setValue(value); };
+    return wrapper;
+  }
+
 
   function collapsible(title, content, open) {
     return el('details', { className: 'collapsible', open: !!open }, [el('summary', {}, title), el('div', { className: 'collapsible-body' }, content)]);
@@ -532,7 +594,7 @@
   GUIDE.ui = {
     init: init, el: el, append: append, button: button, heading: heading, link: link, rawValue: rawValue, badge: badge, seasonBadge: seasonBadge,
     tooltip: tooltip, reactionLabel: reactionLabel, reactionBadge: reactionBadge, spriteImage: spriteImage, itemChip: itemChip, placeChips: placeChips,
-    emptyState: emptyState, notice: notice, datasetNotice: datasetNotice, field: field, tabs: tabs, collapsible: collapsible,
+    emptyState: emptyState, notice: notice, datasetNotice: datasetNotice, field: field, tabs: tabs, segmented: segmented, collapsible: collapsible,
     pager: pager, table: table, showDialog: showDialog, closeDialog: closeCurrentDialog, showItem: showItem, timeText: timeText,
     fishingRequirements: fishingRequirements, icon: icon, sheet: sheet, closeSheet: closeSheet, ICONS: ICONS
   };
