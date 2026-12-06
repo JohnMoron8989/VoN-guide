@@ -736,7 +736,7 @@ p { max-width: 75ch; }
 .task-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 22px; }
 .task-card { display: flex; min-width: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--border); border-radius: 26px; background: var(--surface); color: var(--text); text-decoration: none; }
 .task-card:hover { border-color: var(--accent); }
-.task-preview { position: relative; display: flex; height: 150px; align-items: center; justify-content: center; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--soft); padding: 16px; }
+.task-preview { position: relative; height: 150px; overflow: hidden; border-bottom: 1px solid var(--border); background: var(--soft); }
 .task-body { padding: 18px 20px 20px; }
 .task-title { margin: 0; font-size: 20px; font-weight: 500; letter-spacing: -.02em; }
 .task-sub { margin: 6px 0 0; color: var(--muted); font-size: 13.5px; line-height: 1.4; }
@@ -748,29 +748,37 @@ p { max-width: 75ch; }
 .arch-stack { display: flex; align-items: flex-start; padding-top: 6px; }
 .arch-stack .arch { width: 58px; height: 72px; margin-left: -14px; }
 .arch-stack .arch:first-child { margin-left: 0; }
-.task-heart { position: absolute; top: 14px; right: 14px; display: grid; width: 32px; height: 32px; place-items: center; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--loved); }
+
+.task-gift { position: absolute; inset: 0; display: flex; align-items: flex-end; justify-content: center; }
+.task-gift .arch { width: 62px; height: 74px; flex: none; border: 2px solid var(--bg); border-radius: 999px 999px 22px 22px; overflow: hidden; background: var(--soft); }
+.task-gift .arch + .arch { margin-left: -14px; }
+.task-gift .arch:nth-child(1) { z-index: 3; }
+.task-gift .arch:nth-child(2) { z-index: 2; }
+.task-gift .arch:nth-child(3) { z-index: 1; }
+.task-gift .arch img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 0; display: block; }
+.task-heart { position: absolute; z-index: 4; top: 12px; right: 14px; display: flex; width: 30px; height: 30px; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--loved); }
 .task-heart svg { width: 16px; height: 16px; }
 
-.cook-preview { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; }
-.recipe-chip { display: inline-flex; align-items: center; gap: 5px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); padding: 5px 10px; font-size: 11.5px; line-height: 1.3; white-space: nowrap; }
-.recipe-chip .recipe-count { color: var(--muted); }
-.cook-arrow { color: var(--muted); }
-.dish-tile { display: grid; width: 48px; height: 48px; place-items: center; border: 1px solid var(--border); border-radius: 14px; background: var(--bg); }
-.dish-tile img { width: 32px; height: 32px; image-rendering: pixelated; }
+.task-cook { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 12px; }
+.task-cook__chips { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.task-cook__chip { display: inline-flex; align-items: baseline; gap: 4px; border: 1px solid var(--accent); border-radius: 999px; background: var(--bg); color: var(--text); padding: 3px 9px; font-size: 12px; line-height: 1.4; white-space: nowrap; }
+.task-cook__count { color: var(--muted); }
+.task-cook__arrow { flex: none; color: var(--muted); }
+.task-cook__dish { display: flex; width: 56px; height: 56px; flex: none; align-items: center; justify-content: center; border: 1px solid var(--border); border-radius: 16px; background: var(--tile); }
+.task-cook__dish img { width: 32px; height: 32px; image-rendering: pixelated; }
 
-.fish-preview { display: grid; width: 100%; gap: 10px; }
-.fish-preview-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.fish-preview-name { overflow: hidden; font-size: 14px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.fish-preview-rate { flex: 0 0 auto; color: var(--accent); font-size: 13px; font-weight: 600; }
-.mini-strip { display: grid; width: 100%; grid-template-columns: repeat(24, minmax(0, 1fr)); gap: 2px; }
-.mini-cell { height: 16px; border-radius: 3px; background: var(--tile); }
-.mini-cell.is-active { background: var(--accent); }
-.fish-hours-label { color: var(--muted); font-size: 10px; letter-spacing: .12em; text-transform: uppercase; }
+.task-fish { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; gap: 12px; padding: 0 22px; }
+.task-fish__row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.task-fish__name { overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.task-fish__pct { flex: none; color: var(--accent); font-size: 20px; font-weight: 500; letter-spacing: -.03em; }
+.task-fish__strip { display: grid; grid-template-columns: repeat(24, 1fr); gap: 2px; }
+.task-fish__strip span { height: 7px; border-radius: 2px; background: var(--border); }
+.task-fish__strip span.is-on { background: var(--accent); }
 
-.chest-preview { display: flex; width: 100%; justify-content: center; }
-.chest-map-frame { position: relative; height: 118px; max-width: 100%; overflow: hidden; border: 1px solid var(--border); border-radius: 14px; background: var(--tile); aspect-ratio: var(--map-aspect, 4 / 3); }
-.chest-map-frame img { display: block; width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; }
-.chest-pin { position: absolute; display: grid; width: 20px; height: 20px; place-items: center; transform: translate(-50%, -50%); border: 1px solid var(--accent); border-radius: 50%; background: var(--bg); color: var(--accent); font-size: 10px; font-weight: 700; line-height: 1; }
+.task-chest { position: absolute; inset: 0; }
+.task-chest img { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: cover; }
+.task-chest__pin { position: absolute; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 2px solid #3b7a57; border-radius: 50%; background: #fff; box-shadow: 0 2px 6px rgba(0, 0, 0, .35); --pin-half: 10px; left: clamp(var(--pin-half), var(--pin-left), calc(100% - var(--pin-half))); top: clamp(var(--pin-half), var(--pin-top), calc(100% - var(--pin-half))); }
+.task-chest__pin.is-selected { border-color: #fff; background: #3b7a57; }
 
 /* Quest guides */
 .home-quests { display: grid; grid-template-columns: 1.5fr 1fr; gap: 36px; align-items: start; }
@@ -903,24 +911,26 @@ a.topic-row:hover .topic-title { color: var(--accent); }
   .home-section-title { font-size: 24px; }
   .home-section-head { margin-bottom: 20px; }
   .task-grid { gap: 14px; }
-  .task-preview { height: 64px; padding: 8px; }
+  .task-preview { height: 64px; }
   .task-body { padding: 12px 14px 14px; }
   .task-title { font-size: 15px; }
   .task-sub { font-size: 11.5px; }
   .task-open { display: none; }
-  .arch-stack { padding-top: 0; }
-  .arch-stack .arch { width: 34px; height: 42px; margin-left: -10px; border-radius: 999px 999px 12px 12px; }
-  .task-heart { top: 7px; right: 7px; width: 22px; height: 22px; }
-  .task-heart svg { width: 12px; height: 12px; }
-  .recipe-chip { padding: 3px 7px; font-size: 9.5px; }
-  .dish-tile { width: 32px; height: 32px; border-radius: 9px; }
-  .dish-tile img { width: 24px; height: 24px; }
-  .mini-cell { height: 9px; border-radius: 2px; }
-  .fish-preview { gap: 5px; }
-  .fish-preview-name, .fish-preview-rate { font-size: 10.5px; }
-  .fish-hours-label { display: none; }
-  .chest-map-frame { height: 46px; border-radius: 8px; }
-  .chest-pin { width: 14px; height: 14px; font-size: 7px; }
+  .task-gift .arch { width: 46px; height: 55px; }
+  .task-gift .arch + .arch { margin-left: -10px; }
+  .task-heart { top: 7px; right: 7px; width: 24px; height: 24px; }
+  .task-heart svg { width: 13px; height: 13px; }
+  .task-cook { gap: 8px; }
+  .task-cook__chips { gap: 4px; }
+  .task-cook__chip { padding: 2px 7px; font-size: 10.5px; }
+  .task-cook__dish { width: 44px; height: 44px; border-radius: 12px; }
+  .task-cook__dish img { width: 30px; height: 30px; }
+  .task-fish { gap: 8px; padding: 0 14px; }
+  .task-fish__name { font-size: 13px; }
+  .task-fish__pct { font-size: 15px; }
+  .task-fish__strip { gap: 1px; }
+  .task-fish__strip span { height: 5px; }
+  .task-chest__pin { width: 14px; height: 14px; margin: -7px 0 0 -7px; --pin-half: 7px; }
   .quest-block-head .home-section-title { font-size: 24px; }
   .mini-quest-grid { grid-template-columns: 1fr; }
   .start-panel { padding: 22px; }

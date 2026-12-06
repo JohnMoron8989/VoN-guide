@@ -125,89 +125,198 @@
 
   function giftPreview(store) {
     var ui = GUIDE.ui;
-    var entries = (store.giftsByItem.get(CURRY_SAUCE_ID) || []).filter(function (entry) {
-      return entry.reaction === 'loved';
-    });
-    var people = entries.map(function (entry) { return store.getCharacter(entry.characterId); }).filter(Boolean).slice(0, 3);
-    if (!people.length) people = store.lists.characters.filter(function (character) { return character.portrait; }).slice(0, 3);
-    return [
-      ui.el('div', { className: 'arch-stack' }, people.map(function (character) {
-        return ui.el('div', { className: 'arch' }, portrait(character, 58, 58, 72));
-      })),
+    var people = store.lists.characters.filter(function (character) { return character.portrait; }).slice(0, 3);
+    return ui.el('div', { className: 'task-gift' }, people.map(function (character) {
+      return ui.el('div', { className: 'arch' }, portrait(character, 62, 62, 74));
+    }).concat([
       ui.el('span', { className: 'task-heart' }, ui.icon('heart', 16))
-    ];
+    ]));
   }
 
-  function ingredientChip(ingredient, store) {
-    var ui = GUIDE.ui;
+  function ingredientIds(ingredient) {
+    return GUIDE.util.asArray(ingredient && ingredient.itemId).filter(function (id) { return typeof id === 'number'; });
+  }
+
+  function firstChoiceRecipe(store) {
+    return store.lists.recipes.find(function (recipe) {
+      return (recipe.ingredients || []).some(function (ingredient) { return ingredientIds(ingredient).length > 1; });
+    }) || null;
+  }
+
+  function groupLabel(ids, store) {
     var t = GUIDE.i18n.t;
     var n = GUIDE.i18n.n;
-    var ids = GUIDE.util.asArray(ingredient && ingredient.itemId).filter(function (id) { return typeof id === 'number'; });
-    if (!ids.length) return null;
-    var label = ids.length > 1 ? t('home.cook.anyOf', { n: n(ids.length) }) : itemName(store.getItem(ids[0]));
+    var names = ids.map(function (id) { return itemName(store.getItem(id)); }).filter(Boolean);
+    if (names.length) {
+      var sets = names.map(function (name) {
+        return new Set(GUIDE.util.normalizeSearch(name).split(/\s+/).filter(Boolean));
+      });
+      var common = Array.from(sets[0]).filter(function (token) {
+        return token.length > 1 && sets.every(function (set) { return set.has(token); });
+      });
+      if (common.length) {
+        var word = common[0];
+        if (GUIDE.i18n.getLocale() !== 'en') {
+          var localized = names[0].split(/\s+/).find(function (part) {
+            return GUIDE.util.normalizeSearch(part) === word;
+          });
+          if (localized) word = localized;
+        }
+        return t('home.cook.anyTag', { tag: word });
+      }
+    }
+    return t('home.cook.anyOf', { n: n(ids.length) });
+  }
+
+  function cookChip(label, count) {
+    var ui = GUIDE.ui;
     if (!label) return null;
-    return ui.el('span', { className: 'recipe-chip' }, [
+    return ui.el('span', { className: 'task-cook__chip' }, [
       ui.el('span', {}, label),
-      ingredient.count !== null && ingredient.count !== undefined ? ui.el('span', { className: 'recipe-count' }, '×' + n(ingredient.count)) : null
+      count !== null && count !== undefined ? ui.el('span', { className: 'task-cook__count' }, '×' + GUIDE.i18n.n(count)) : null
     ]);
+  }
+
+  function itemIcon(item, size) {
+    var ui = GUIDE.ui;
+    if (!item) return null;
+    var index = Number(item.iconIndex);
+    if (item.icon && Number.isInteger(index) && index > 0) {
+      var image = ui.el('img', {
+        className: 'pixel-icon', src: 'assets/icons/' + item.icon + '_' + index + '.png',
+        alt: '', width: size, height: size, loading: 'lazy'
+      });
+      image.addEventListener('error', function () {
+        image.replaceWith(ui.spriteImage(item.icon, '', size));
+      }, { once: true });
+      return image;
+    }
+    return ui.spriteImage(item.icon, '', size);
   }
 
   function cookPreview(store) {
     var ui = GUIDE.ui;
     var t = GUIDE.i18n.t;
-    var recipe = (store.recipesUsingItem.get(WHEAT_ID) || [])[0];
+    var recipe = firstChoiceRecipe(store);
     if (!recipe) {
       var wheat = itemName(store.getItem(WHEAT_ID));
-      return wheat ? ui.el('span', { className: 'fish-preview-name' }, t('home.cook.anyTag', { tag: wheat })) : null;
+      return wheat ? ui.el('div', { className: 'task-cook' }, cookChip(t('home.cook.anyTag', { tag: wheat }), null)) : null;
     }
-    var chips = (recipe.ingredients || []).slice(0, 2).map(function (ingredient) {
-      return ingredientChip(ingredient, store);
-    }).filter(Boolean);
+    var ingredients = recipe.ingredients || [];
+    var plain = ingredients.find(function (ingredient) { return ingredientIds(ingredient).length === 1; });
+    var group = ingredients.find(function (ingredient) { return ingredientIds(ingredient).length > 1; });
+    var chips = [
+      plain ? cookChip(itemName(store.getItem(ingredientIds(plain)[0])), plain.count) : null,
+      group ? cookChip(groupLabel(ingredientIds(group), store), group.count) : null
+    ].filter(Boolean);
     var result = store.getItem(recipe.resultItemId);
-    return ui.el('div', { className: 'cook-preview' }, chips.concat([
-      ui.el('span', { className: 'cook-arrow' }, ui.icon('arrow', 16)),
-      ui.el('span', { className: 'dish-tile' }, result ? ui.spriteImage(result.icon, '', 32) : ui.icon('pot', 20))
-    ]));
+    return ui.el('div', { className: 'task-cook' }, [
+      ui.el('div', { className: 'task-cook__chips' }, chips),
+      ui.el('span', { className: 'task-cook__arrow' }, ui.icon('arrow', 16)),
+      ui.el('span', { className: 'task-cook__dish' }, result ? itemIcon(result, 32) : ui.icon('pot', 20))
+    ]);
+  }
+
+  function noBaitRate(period) {
+    var rates = period && period.calculatedCatchRatesPercent;
+    var value = rates && rates['no-bait'];
+    return typeof value === 'number' && Number.isFinite(value) ? value : null;
+  }
+
+  function partialPeriod(period) {
+    if (!period) return false;
+    var start = Number(period.timeStart);
+    var end = Number(period.timeEnd);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
+    return !(start === 0 && end === 24);
+  }
+
+  function positivePartialPeriods(record) {
+    var periods = [];
+    (record.places || []).forEach(function (place) {
+      (place.seasons || []).forEach(function (season) {
+        (season.periods || []).forEach(function (period) {
+          var rate = noBaitRate(period);
+          if (rate !== null && rate > 0 && partialPeriod(period)) periods.push(period);
+        });
+      });
+    });
+    return periods;
+  }
+
+  function rateRecordFor(store, fish) {
+    if (!fish) return null;
+    return store.lists.fishingRate.find(function (candidate) {
+      return String(candidate.id) === String(fish.id) || String(candidate.itemId) === String(fish.id);
+    }) || null;
+  }
+
+  function rateForHour(record, hour) {
+    var fallback = null;
+    var places = record.places || [];
+    for (var p = 0; p < places.length; p += 1) {
+      var seasons = places[p].seasons || [];
+      for (var s = 0; s < seasons.length; s += 1) {
+        var periods = seasons[s].periods || [];
+        for (var i = 0; i < periods.length; i += 1) {
+          var period = periods[i];
+          if (!GUIDE.fishingRate.periodCoversHour(period, hour)) continue;
+          var rate = noBaitRate(period);
+          if (rate === null) continue;
+          if (partialPeriod(period) && rate > 0) return rate;
+          if (fallback === null) fallback = rate;
+        }
+      }
+    }
+    return fallback;
   }
 
   function fishPreview(store) {
     var ui = GUIDE.ui;
     var t = GUIDE.i18n.t;
-    var chances = store.fishingChances({ time: FISHING_HOUR });
-    var entry = chances.entries[0];
-    var fish = entry && entry.fish;
-    var record = fish ? store.lists.fishingRate.find(function (candidate) {
-      return String(candidate.id) === String(fish.id) || String(candidate.itemId) === String(fish.id);
-    }) : null;
-    if (!record) record = store.lists.fishingRate[0];
+    var baseFish = store.lists.fish.filter(function (fish) {
+      return fish.rarity === null || fish.rarity === undefined;
+    });
+    var chosen = null;
+    for (var i = 0; i < baseFish.length; i += 1) {
+      var candidate = rateRecordFor(store, baseFish[i]);
+      if (candidate && positivePartialPeriods(candidate).length) {
+        chosen = { fish: baseFish[i], record: candidate };
+        break;
+      }
+    }
+    if (!chosen) {
+      var fallbackFish = baseFish[0] || store.lists.fish[0];
+      var fallbackRecord = rateRecordFor(store, fallbackFish) || store.lists.fishingRate[0];
+      chosen = { fish: fallbackFish, record: fallbackRecord };
+    }
+    var record = chosen.record;
     if (!record) return null;
 
-    var view = GUIDE.fishingRate && GUIDE.fishingRate.buildFishView
-      ? GUIDE.fishingRate.buildFishView(record, { hour: FISHING_HOUR }, { baitId: null })
-      : null;
-    var rate = view ? GUIDE.fishingRate.formatPercent(view.bestPct) : '-';
+    var partial = positivePartialPeriods(record);
     var hours = [];
     for (var hour = 0; hour < 24; hour += 1) {
-      var active = (record.places || []).some(function (place) {
-        return (place.seasons || []).some(function (season) {
-          return (season.periods || []).some(function (period) {
-            var value = period.calculatedCatchRatesPercent && period.calculatedCatchRatesPercent['no-bait'];
-            return Number(value) > 0 && GUIDE.fishingRate.periodCoversHour(period, hour);
-          });
-        });
-      });
-      hours.push(active);
+      hours.push(partial.length
+        ? partial.some(function (period) { return GUIDE.fishingRate.periodCoversHour(period, hour); })
+        : true);
     }
-    var name = text(record.name) || text(fish && fish.name);
-    return ui.el('div', { className: 'fish-preview' }, [
-      ui.el('div', { className: 'fish-preview-top' }, [
-        ui.el('span', { className: 'fish-preview-name' }, name),
-        ui.el('span', { className: 'fish-preview-rate', title: t('home.fish.chance'), 'aria-label': t('home.fish.chance') + ': ' + rate }, rate)
+    var rate = rateForHour(record, FISHING_HOUR);
+    if (rate === null) {
+      var view = GUIDE.fishingRate && GUIDE.fishingRate.buildFishView
+        ? GUIDE.fishingRate.buildFishView(record, { hour: FISHING_HOUR }, { baitId: null })
+        : null;
+      rate = view ? view.bestPct : null;
+    }
+    var rateText = rate === null ? null : GUIDE.i18n.n(rate, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%';
+    var name = text(record.name) || text(chosen.fish && chosen.fish.name);
+    return ui.el('div', { className: 'task-fish' }, [
+      ui.el('div', { className: 'task-fish__row' }, [
+        ui.el('span', { className: 'task-fish__name' }, name),
+        rateText ? ui.el('span', { className: 'task-fish__pct', title: t('home.fish.chance'), 'aria-label': t('home.fish.chance') + ': ' + rateText }, rateText) : null
       ]),
-      ui.el('div', { className: 'mini-strip', 'aria-hidden': 'true' }, hours.map(function (value) {
-        return ui.el('span', { className: 'mini-cell' + (value ? ' is-active' : '') });
-      })),
-      ui.el('span', { className: 'fish-hours-label' }, t('home.fish.hours'))
+      ui.el('div', { className: 'task-fish__strip', 'aria-hidden': 'true' }, hours.map(function (value) {
+        return ui.el('span', { className: value ? 'is-on' : null });
+      }))
     ]);
   }
 
@@ -227,9 +336,12 @@
         var map = store.maps.get(String(mapId));
         var area = map && (map.areas || []).find(function (candidate) { return String(candidate.id) === areaId; });
         var size = (area && area.size) || group[0].roomSize || (map && map.size);
-        var source = area && area.image ? GUIDE.util.thumb('map', area.image.path) : null;
-        if (!source || !size) return;
-        chosen = { mapId: String(mapId), areaId: areaId, source: source, size: size, chests: group };
+        if (!area || !size || !area.image) return;
+        var label = text(area.label);
+        chosen = {
+          mapId: String(mapId), areaId: areaId, size: size, chests: group,
+          alt: [text(map.name), label].filter(Boolean).join(' ')
+        };
       });
     });
     return chosen;
@@ -239,20 +351,28 @@
     var ui = GUIDE.ui;
     var data = chestPreviewData(store);
     if (!data) return null;
-    return ui.el('div', { className: 'chest-preview' }, ui.el('div', {
-      className: 'chest-map-frame', 'aria-hidden': 'true',
-      style: '--map-aspect: ' + data.size.width + ' / ' + data.size.height
-    }, [ui.el('img', { src: data.source, alt: '', loading: 'lazy' })].concat(data.chests.map(function (chest, index) {
-      var position = GUIDE.chestsLogic.markerPosition(chest, data.size);
-      if (!position) return null;
-      var mark = chest.mark === null || chest.mark === undefined ? index + 1 : chest.mark;
-      var left = Math.max(8, Math.min(92, position.leftPct));
-      var top = Math.max(12, Math.min(88, position.topPct));
+    var crop = GUIDE.cardCrops && GUIDE.cardCrops[data.areaId];
+    var candidates = [];
+    if (crop) {
+      data.chests.forEach(function (chest) {
+        if (!chest.position) return;
+        var left = (Number(chest.position.x) / data.size.width - crop.x) / crop.w * 100;
+        var top = (Number(chest.position.y) / data.size.height - crop.y) / crop.h * 100;
+        if (Number.isFinite(left) && Number.isFinite(top) && left >= 0 && left <= 100 && top >= 0 && top <= 100) {
+          candidates.push({ left: left, top: top });
+        }
+      });
+    }
+    var pins = candidates.sort(function (a, b) { return a.left - b.left; }).slice(0, 2);
+    var source = 'assets/thumbs/maps/' + encodeURIComponent(data.areaId) + '-card.webp';
+    return ui.el('div', { className: 'task-chest' }, [ui.el('img', {
+      src: source, alt: data.alt, width: 604, height: 300, loading: 'lazy'
+    })].concat(pins.map(function (pin, index) {
       return ui.el('span', {
-        className: 'chest-pin',
-        style: 'left: ' + left.toFixed(2) + '%; top: ' + top.toFixed(2) + '%'
-      }, String(mark));
-    }))));
+        className: 'task-chest__pin' + (index === 1 ? ' is-selected' : ''),
+        style: '--pin-left: ' + pin.left.toFixed(2) + '%; --pin-top: ' + pin.top.toFixed(2) + '%'
+      });
+    })));
   }
 
   function tasksSection(store) {
@@ -260,7 +380,14 @@
     var t = GUIDE.i18n.t;
     var chest = chestPreviewData(store);
     var giftName = itemName(store.getItem(CURRY_SAUCE_ID)) || t('common.unknown');
-    var ingredientName = itemName(store.getItem(WHEAT_ID)) || t('common.unknown');
+    var cookRecipe = firstChoiceRecipe(store);
+    var plainIngredient = cookRecipe && (cookRecipe.ingredients || []).find(function (ingredient) {
+      return ingredientIds(ingredient).length === 1;
+    });
+    var ingredientName = plainIngredient
+      ? itemName(store.getItem(ingredientIds(plainIngredient)[0]))
+      : itemName(store.getItem(WHEAT_ID));
+    ingredientName = ingredientName || t('common.unknown');
     var cards = [
       { href: '#/characters', openName: t('nav.characters'), title: t('home.task.gift'), subtitle: t('home.task.giftSub', { name: giftName }), preview: giftPreview(store) },
       { href: '#/recipes', openName: t('nav.recipes'), title: t('home.task.cook'), subtitle: t('home.task.cookSub', { name: ingredientName }), preview: cookPreview(store) },

@@ -7,6 +7,9 @@ writes:
 
   assets/thumbs/portraits/<name>-sq.webp   480 x 480 square head/shoulders crop
   assets/thumbs/maps/<room>.webp           720 px wide, original aspect ratio
+  assets/thumbs/maps/<area>-card.webp      604 x 300 card preview crop
+  assets/thumbs/maps/card-crops.json       card crop fractions of the source map
+  assets/thumbs/maps/card-crops.js         card crop fractions for the static page
 
 Portrait crop rules: take the alpha bounding box, use a square whose side is
 min(bbox width, bbox height), centre it horizontally on the bbox and start at
@@ -23,6 +26,7 @@ Usage (from the guide folder):
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -41,6 +45,14 @@ PORTRAIT_SIZE = 480
 PORTRAIT_QUALITY = 82
 MAP_WIDTH = 720
 MAP_QUALITY = 80
+CARD_WIDTH = 604
+CARD_HEIGHT = 300
+CARD_QUALITY = 80
+CARD_CROP_LEFT = 0.03
+CARD_CROP_RIGHT = 0.10
+CARD_CROP_TOP = 0.06
+CARD_CROP_EDGE = 0.03
+CARD_CHEST_MARGIN = 0.04
 
 
 def needs_build(source: Path, target: Path, force: bool) -> bool:
@@ -82,6 +94,77 @@ def make_map(source: Path, target: Path) -> None:
         resized.save(target, "WEBP", quality=MAP_QUALITY, method=6)
 
 
+def load_json(path: Path) -> dict:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def find_card_area() -> dict | None:
+    """Return the first map area with at least two chests and an image."""
+    chest_data = load_json(ROOT / "data" / "chests.json")
+    map_data = load_json(ROOT / "data" / "maps.json")
+    for group in chest_data.get("records", []):
+        chests = [chest for chest in group.get("chests", []) if chest.get("position")]
+        if len(chests) < 2:
+            continue
+        area_id = group.get("room")
+        for map_record in map_data.get("records", []):
+            for area in map_record.get("areas", []):
+                image = area.get("image") or {}
+                if area.get("id") == area_id and image.get("path"):
+                    return {
+                        "id": area_id,
+                        "image": image["path"],
+                        "size": area.get("size") or group.get("size"),
+                        "chests": chests,
+                    }
+    return None
+
+
+def card_crop(width: int, height: int, chests: list[dict]) -> dict:
+    """Choose a 2:1 crop that hides the legend and keeps the low chests."""
+    left = round(CARD_CROP_LEFT * width)
+    crop_width = round((1 - CARD_CROP_LEFT - CARD_CROP_RIGHT) * width)
+    crop_height = round(crop_width / 2)
+    max_chest_y = max(
+        max(0.0, min(1.0, float(chest["position"]["y"]) / height))
+        for chest in chests
+    )
+    top = round(max_chest_y * height + CARD_CHEST_MARGIN * height - crop_height)
+    top = max(round(CARD_CROP_TOP * height), top)
+    top = min(top, round((1 - CARD_CROP_EDGE) * height) - crop_height)
+    top = max(0, top)
+    return {
+        "x": left,
+        "y": top,
+        "w": crop_width,
+        "h": crop_height,
+    }
+
+
+def make_card(source: Path, target: Path, crop: dict) -> dict:
+    with Image.open(source) as image:
+        rgba = image.convert("RGB")
+        width, height = rgba.size
+        box = (crop["x"], crop["y"], crop["x"] + crop["w"], crop["y"] + crop["h"])
+        resized = rgba.crop(box).resize((CARD_WIDTH, CARD_HEIGHT), Image.Resampling.LANCZOS)
+        resized.save(target, "WEBP", quality=CARD_QUALITY, method=6)
+        return {
+            "x": round(crop["x"] / width, 6),
+            "y": round(crop["y"] / height, 6),
+            "w": round(crop["w"] / width, 6),
+            "h": round(crop["h"] / height, 6),
+        }
+
+
+def write_if_changed(path: Path, text: str) -> None:
+    if path.exists() and path.read_text(encoding="utf-8") == text:
+        return
+    path.write_text(text, encoding="utf-8")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--force", action="store_true", help="rebuild every thumbnail")
@@ -108,6 +191,22 @@ def main() -> int:
         make_map(source, target)
         built += 1
         print(f"map      {source.name} -> {target.relative_to(ROOT)}")
+
+    area = find_card_area()
+    if area:
+        source = ROOT / area["image"]
+        target = MAP_OUT / f"{area['id']}-card.webp"
+        with Image.open(source) as image:
+            source_width, source_height = image.size
+        crop = card_crop(source_width, source_height, area["chests"])
+        fractions = make_card(source, target, crop)
+        built += 1
+        print(f"card     {source.name} -> {target.relative_to(ROOT)}")
+        payload = {area["id"]: fractions}
+        text = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+        write_if_changed(MAP_OUT / "card-crops.json", text)
+        script = "window.GUIDE = window.GUIDE || {};\nwindow.GUIDE.cardCrops = " + json.dumps(payload, indent=2, sort_keys=True) + ";\n"
+        write_if_changed(MAP_OUT / "card-crops.js", script)
 
     print(f"Done: {built} written, {skipped} up to date.")
     return 0
