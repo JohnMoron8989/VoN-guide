@@ -6,6 +6,7 @@
   var store = null;
   var lastFocus = null;
   var openDialog = null;
+  var selectedTrigger = null;
   var placeChipId = 0;
   var openSheet = null;
   var sheetLastFocus = null;
@@ -30,7 +31,12 @@
     grid: '<rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/>',
     sliders: '<path d="M4 7h9M18 7h2M4 17h2M10 17h10"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="7.5" cy="17" r="2.2"/>',
     x: '<path d="M6 6l12 12M18 6 6 18"/>',
-    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>'
+    clock: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>',
+    bag: '<path d="M5 8h14l-1 12H6L5 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/>',
+    spark: '<path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z"/><path d="M18 16l.7 2.3L21 19l-2.3.7L18 22l-.7-2.3L15 19l2.3-.7L18 16z"/>',
+    book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16M8 7h8"/>',
+    list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
+    share: '<path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>'
   };
 
   function t(key, params) { return i18n.t(key, params); }
@@ -191,6 +197,59 @@
     return chip;
   }
 
+  function itemKindLabel(kind) {
+    if (kind === 'material') return t('item.kind.material');
+    if (kind === 'ingredient') return t('item.kind.ingredient');
+    if (kind === 'food') return t('item.kind.food');
+    if (kind === 'fish') return t('item.kind.fish');
+    if (kind === 'seed') return t('item.kind.seed');
+    if (kind === 'tool') return t('item.kind.tool');
+    if (kind === 'monster') return t('item.kind.monster');
+    if (kind === 'animal') return t('item.kind.animal');
+    if (kind === 'skill') return t('item.kind.skill');
+    return t('item.kind.other');
+  }
+
+  function itemCard(itemId, options) {
+    options = options || {};
+    var item = store && store.getItem(itemId);
+    if (!item) return null;
+    var name = String(item.name && item.name.raw ? item.name.raw : item.name || '');
+    var kind = util.itemKind(item);
+    var kindLabel = itemKindLabel(kind);
+    var recipes = store.recipesUsingItem.get(item.id) || [];
+    var meta = [el('span', {}, kindLabel)];
+    var labelParts = [name, kindLabel];
+    if (typeof item.price === 'number' && Number.isFinite(item.price)) {
+      meta.push(el('span', { className: 'item-card-dot', 'aria-hidden': 'true' }, '·'));
+      meta.push(el('span', { className: 'item-card-coin', title: t('item.price'), 'aria-label': t('item.price') + ': ' + i18n.n(item.price) }, [
+        el('span', { className: 'coin-dot', 'aria-hidden': 'true' }),
+        el('span', {}, i18n.n(item.price))
+      ]));
+      labelParts.push(t('item.price') + ': ' + i18n.n(item.price));
+    }
+    if (recipes.length) {
+      meta.push(el('span', { className: 'item-card-dot', 'aria-hidden': 'true' }, '·'));
+      meta.push(el('span', { className: 'item-card-recipes', title: t('item.usedInRecipes'), 'aria-label': t('item.usedInRecipes') + ': ' + i18n.n(recipes.length) }, [icon('pot', 14), el('span', {}, i18n.n(recipes.length))]));
+      labelParts.push(i18n.plural('item.usedInRecipesCount', recipes.length, { count: i18n.n(recipes.length) }));
+    }
+    var card = el('button', {
+      type: 'button',
+      className: 'item-card' + (options.compact ? ' is-compact' : '') + (options.className ? ' ' + options.className : ''),
+      'data-item-id': item.id,
+      'data-focus': options.focusKey || null,
+      'aria-label': labelParts.join(', '),
+      onClick: function () { showItem(item.id, card, { characterId: options.characterId }); }
+    }, [
+      el('span', { className: 'item-card-tile' }, spriteImage(item.icon, '', 32)),
+      el('span', { className: 'item-card-body' }, [
+        el('span', { className: 'item-card-name' }, name),
+        el('span', { className: 'item-card-meta' }, meta)
+      ])
+    ]);
+    return card;
+  }
+
   function emptyState(kind, message) {
     var defaultMessage;
     if (kind === 'notFound') defaultMessage = t('empty.notFound');
@@ -249,7 +308,7 @@
         var active = String(buttonNode.__segmentedValue) === String(value);
         buttonNode.classList.toggle('is-selected', active);
         buttonNode.setAttribute('aria-checked', String(active));
-        buttonNode.setAttribute('tabindex', active ? '0' : '-1');
+        buttonNode.setAttribute('tabindex', active && !buttonNode.disabled ? '0' : '-1');
       });
       wrapper.__segmentedValue = value;
     }
@@ -267,16 +326,28 @@
         className: 'segmented-option' + (String(option.value) === String(config.value) ? ' is-selected' : ''),
         role: 'radio',
         'aria-checked': String(String(option.value) === String(config.value)),
-        tabindex: String(option.value) === String(config.value) ? '0' : '-1',
+        disabled: !!option.disabled,
+        tabindex: option.disabled ? '-1' : String(option.value) === String(config.value) ? '0' : '-1',
         'data-focus': option.focusKey || null,
-        onClick: function () { choose(option.value, false, true); },
+        onClick: function () { if (option.disabled) return; choose(option.value, false, true); },
         onKeydown: function (event) {
           var next = null;
-          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % options.length;
-          else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + options.length) % options.length;
-          else if (event.key === 'Home') next = 0;
-          else if (event.key === 'End') next = options.length - 1;
-          if (next === null) return;
+          var step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+          if (step) {
+            for (var offset = 1; offset <= options.length; offset += 1) {
+              var candidate = (index + step * offset + options.length * options.length) % options.length;
+              if (!options[candidate].disabled) { next = candidate; break; }
+            }
+          } else if (event.key === 'Home') {
+            for (var first = 0; first < options.length; first += 1) {
+              if (!options[first].disabled) { next = first; break; }
+            }
+          } else if (event.key === 'End') {
+            for (var last = options.length - 1; last >= 0; last -= 1) {
+              if (!options[last].disabled) { next = last; break; }
+            }
+          }
+          if (next === null || next < 0) return;
           event.preventDefault();
           var target = buttons[next];
           target.focus();
@@ -393,23 +464,37 @@
     return wrapper;
   }
 
+  function clearSelected() {
+    if (!selectedTrigger) return;
+    selectedTrigger.classList.remove('is-selected');
+    selectedTrigger.removeAttribute('aria-current');
+    selectedTrigger = null;
+  }
+
   function closeCurrentDialog() {
     if (!openDialog) return;
     openDialog.remove(); openDialog = null;
     document.body.classList.remove('dialog-open');
+    clearSelected();
     if (lastFocus && document.contains(lastFocus)) lastFocus.focus();
     lastFocus = null;
   }
 
-  function showDialog(title, content, trigger) {
+  function showDialog(title, content, trigger, options) {
+    options = options || {};
     closeCurrentDialog();
     lastFocus = trigger || document.activeElement;
     var titleId = 'dialog-title-' + Date.now();
-    var panel = el('div', { className: 'dialog-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId }, [
-      el('div', { className: 'dialog-header' }, [heading(2, title), button(t('common.close'), closeCurrentDialog, { className: 'icon-button', 'aria-label': t('common.close') })]),
+    var headingNode = options.heading || heading(2, title);
+    var titleNode = headingNode.tagName === 'H2' ? headingNode : headingNode.querySelector('h2');
+    if (titleNode) titleNode.id = titleId;
+    var closeButton = button('', closeCurrentDialog, { className: 'icon-button dialog-close', 'aria-label': t('common.close') });
+    closeButton.appendChild(icon('x', 20));
+    var panel = el('div', { className: 'dialog-panel' + (options.panelClass ? ' ' + options.panelClass : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId }, [
+      el('div', { className: 'dialog-grab', 'aria-hidden': 'true' }, el('span', {})),
+      el('div', { className: 'dialog-header' + (options.headerClass ? ' ' + options.headerClass : '') }, [headingNode, closeButton]),
       el('div', { className: 'dialog-body' }, content)
     ]);
-    panel.querySelector('h2').id = titleId;
     var overlay = el('div', { className: 'dialog-overlay', onMouseDown: function (event) { if (event.target === overlay) closeCurrentDialog(); } }, panel);
     overlay.addEventListener('click', function (event) {
       var target = event.target && event.target.closest ? event.target.closest('a[href^="#/"]') : null;
@@ -516,9 +601,115 @@
     return el('ul', { className: 'relation-list' }, entries.map(function (entry) { return el('li', {}, render(entry)); }));
   }
 
-  function showItem(itemId, trigger) {
+  function requiredItemCount(recipe, itemId) {
+    var total = 0;
+    (recipe.ingredients || []).forEach(function (ingredient) {
+      var ids = util.asArray(ingredient.itemId);
+      if (ids.some(function (id) { return typeof id === 'number' && id === itemId; })) {
+        total += typeof ingredient.count === 'number' ? ingredient.count : 1;
+      }
+    });
+    return total;
+  }
+
+  function reactionForCharacter(characterId, itemId) {
+    if (characterId === null || characterId === undefined) return null;
+    var gift = store.giftByCharacter.get(Number(characterId));
+    if (!gift) return null;
+    for (var i = 0; i < GUIDE.storeLogic.REACTIONS.length; i += 1) {
+      var reaction = GUIDE.storeLogic.REACTIONS[i];
+      if ((gift[reaction] || []).indexOf(itemId) !== -1) return reaction;
+    }
+    return null;
+  }
+
+  function itemRecipeRow(recipe, itemId) {
+    var result = store.getItem(recipe.resultItemId);
+    var required = requiredItemCount(recipe, itemId);
+    var sub = [required ? t('item.needs', { count: i18n.n(required) }) : null, util.recipeLearn(recipe)].filter(Boolean).join(' · ');
+    var recipeName = String(recipe.name);
+    return el('a', {
+      className: 'idlg-recipe',
+      href: '#/recipes/' + encodeURIComponent(recipe.id),
+      'aria-label': t('item.openRecipe', { name: recipeName })
+    }, [
+      el('span', { className: 'idlg-recipe-tile' }, spriteImage(result && result.icon, '', 28)),
+      el('span', { className: 'idlg-recipe-body' }, [
+        el('span', { className: 'idlg-recipe-name' }, recipeName),
+        el('span', { className: 'idlg-recipe-sub' }, sub)
+      ]),
+      el('span', { className: 'idlg-recipe-chev' }, icon('chev', 16))
+    ]);
+  }
+
+  function ingredientGroup(ingredient) {
+    var label = util.ingredientLabel(ingredient, store.items);
+    if (util.isRaw(ingredient.itemId)) {
+      return el('div', { className: 'idlg-ingredient', role: 'group', 'aria-label': label }, [
+        rawValue(ingredient.itemId),
+        badge(t('item.count', { count: i18n.n(ingredient.count) }), 'count')
+      ]);
+    }
+    var ids = util.asArray(ingredient.itemId);
+    return el('div', { className: 'idlg-ingredient', role: 'group', 'aria-label': label }, [
+      ids.length > 1 ? badge(t('recipes.anyOf'), 'choice') : null,
+      el('span', { className: 'chip-list' }, ids.map(function (id) { return itemChip(id, { hideIcon: ids.length > 1 }); })),
+      badge(t('item.count', { count: i18n.n(ingredient.count) }), 'count')
+    ]);
+  }
+
+  function madeByBlock(recipe) {
+    var recipeName = String(recipe.name);
+    return el('article', { className: 'idlg-made' }, [
+      el('a', { className: 'idlg-made-head', href: '#/recipes/' + encodeURIComponent(recipe.id) }, [
+        el('span', { className: 'idlg-made-name' }, recipeName),
+        icon('chev', 16)
+      ]),
+      el('div', { className: 'idlg-ingredients' }, (recipe.ingredients || []).map(ingredientGroup)),
+      el('div', { className: 'idlg-made-foot' }, [
+        el('span', { className: 'idlg-learn', title: t('item.howToLearn') }, [icon('book', 14), el('span', {}, util.recipeLearn(recipe))]),
+        link('#/recipes/' + encodeURIComponent(recipe.id), t('item.viewRecipe'), 'idlg-view')
+      ])
+    ]);
+  }
+
+  function listedRecipes(recipes, itemId) {
+    var wrapper = el('div', { className: 'idlg-section', 'aria-label': t('item.usedInRecipes') });
+    var list = el('div', { className: 'idlg-recipe-list' });
+    var expanded = false;
+    var toggle = null;
+    function draw() {
+      list.replaceChildren.apply(list, recipes.slice(0, expanded ? recipes.length : 3).map(function (recipe) {
+        return itemRecipeRow(recipe, itemId);
+      }));
+      if (toggle) {
+        toggle.replaceChildren(
+          el('span', {}, expanded ? t('item.showFewerRecipes') : t('item.showAllRecipes', { n: i18n.n(recipes.length) })),
+          icon(expanded ? 'chev' : 'arrow', 16)
+        );
+        toggle.setAttribute('aria-expanded', String(expanded));
+      }
+    }
+    wrapper.appendChild(el('h3', { className: 'idlg-section-title' }, [icon('bag', 15), el('span', {}, i18n.plural('item.usedInRecipesCount', recipes.length, { count: i18n.n(recipes.length) }))]));
+    wrapper.appendChild(list);
+    if (recipes.length > 3) {
+      toggle = el('button', {
+        type: 'button', className: 'idlg-recipe-more',
+        onClick: function () { expanded = !expanded; draw(); }
+      });
+      wrapper.appendChild(toggle);
+    }
+    draw();
+    return wrapper;
+  }
+
+  function showItem(itemId, trigger, options) {
+    options = options || {};
     var item = store && store.getItem(itemId);
     if (!item) { showDialog(t('item.unknownId', { id: i18n.n(itemId) }), emptyState('notFound'), trigger); return; }
+    var name = String(item.name);
+    var kind = util.itemKind(item);
+    var kindLabel = itemKindLabel(kind);
     var giftEntries = (store.giftsByItem.get(item.id) || []).slice().sort(function (a, b) { return GUIDE.storeLogic.REACTIONS.indexOf(a.reaction) - GUIDE.storeLogic.REACTIONS.indexOf(b.reaction); });
     var using = store.recipesUsingItem.get(item.id) || [];
     var making = store.recipesMakingItem.get(item.id) || [];
@@ -526,33 +717,93 @@
     var chestEntries = store.chestsByItem.get(item.id) || [];
     var fish = store.getFish(item.id);
     var tags = util.unique((Array.isArray(item.tags) ? item.tags : []).filter(function (tag) { return tag !== null && tag !== undefined && String(tag).trim(); }).map(String));
-    var category = item.category === null || item.category === undefined || item.category === '' ? null : item.category;
-    var categoryNode = category ? el('span', { className: 'item-category-value' }, [
-      util.isRaw(category) ? rawValue(category) : badge(String(category), 'category')
-    ]) : rawValue(null);
-    var tagNode = tags.length ? el('span', { className: 'item-tag-list' }, tags.map(function (tag) { return badge(tag, 'item-tag'); })) : el('span', { className: 'unknown' }, t('common.none'));
-    var content = el('div', { className: 'item-dialog-grid' }, [
-      el('div', { className: 'item-dialog-summary' }, [spriteImage(item.icon, '', 72), item.desc ? el('p', {}, util.isRaw(item.desc) ? rawValue(item.desc) : String(item.desc)) : emptyState('unknown'), el('dl', { className: 'item-dialog-facts' }, [field(t('item.type'), item.type || t('common.unknown')), field(t('item.category'), categoryNode), field(t('item.tags'), tagNode), field(t('item.price'), rawValue(item.price))])]),
-      heading(3, t('item.giftReactions')),
-      relationList(giftEntries, function (entry) {
-        var character = store.getCharacter(entry.characterId);
-        return el('span', { className: 'gift-reaction-entry' }, [link('#/characters/' + entry.characterId, character ? character.name : t('common.unknown')), reactionBadge(entry.reaction)]);
-      }),
-      heading(3, t('item.usedInRecipes')), relationList(using, function (recipe) { return link('#/recipes/' + recipe.id, recipe.name); }),
-      heading(3, t('item.madeByRecipes')), relationList(making, function (recipe) { return link('#/recipes/' + recipe.id, recipe.name); }),
-      heading(3, t('item.relatedQuests')), relationList(quests, function (quest) { return link('#/quests/' + encodeURIComponent(quest.id), quest.title); }),
-      chestEntries.length ? [heading(3, t('item.foundInChests')), relationList(chestEntries, function (entry) {
-        var map = store.maps.get(String(entry.mapId));
-        var area = map && (map.areas || []).find(function (candidate) { return String(candidate.id) === String(entry.areaId); });
-        var mapLabel = String(map && (map.name || map.id) || entry.mapId);
-        var areaLabel = area && area.isParent ? t('maps.area.main') : (area && area.label && String(area.label) !== String(area.id) ? String(area.label) : null);
-        var label = areaLabel ? t('item.foundInChests.entryArea', { map: mapLabel, area: areaLabel, count: i18n.n(entry.count) }) : t('item.foundInChests.entry', { map: mapLabel, count: i18n.n(entry.count) });
-        var href = '#/maps/' + encodeURIComponent(entry.mapId) + (entry.areaId === null ? '' : '/' + encodeURIComponent(entry.areaId));
-        return link(href, label);
-      })] : null,
-      fish ? [heading(3, t('item.fishQuestion')), link('#/fishing', t('item.openFishingInfo'))] : null
+    var reaction = reactionForCharacter(options.characterId, item.id);
+    var character = options.characterId === null || options.characterId === undefined ? null : store.getCharacter(options.characterId);
+
+    var content = el('div', { className: 'idlg' });
+    if (item.desc) content.appendChild(el('p', { className: 'idlg-desc' }, util.isRaw(item.desc) ? rawValue(item.desc) : String(item.desc)));
+    if (tags.length) content.appendChild(el('div', { className: 'idlg-tags', 'aria-label': t('item.tags') }, tags.map(function (tag) { return badge(tag, 'item-tag'); })));
+
+    var facts = el('dl', { className: 'idlg-facts' });
+    if (typeof item.price === 'number' && Number.isFinite(item.price)) {
+      facts.appendChild(el('div', { className: 'idlg-fact' }, [
+        el('dt', {}, t('item.sellPrice')),
+        el('dd', { className: 'idlg-sell', 'aria-label': t('item.price') + ': ' + i18n.n(item.price) }, [
+          el('span', { className: 'coin-dot', 'aria-hidden': 'true' }),
+          el('span', {}, i18n.n(item.price))
+        ])
+      ]));
+    }
+    if (reaction) {
+      facts.appendChild(el('div', { className: 'idlg-fact' }, [
+        el('dt', {}, t('item.characterReaction', { name: character ? String(character.name) : t('common.unknown') })),
+        el('dd', { className: 'idlg-reaction idlg-reaction-' + reaction }, reactionLabel(reaction))
+      ]));
+    }
+    if (facts.children.length) content.appendChild(facts);
+
+    if (using.length) content.appendChild(listedRecipes(using, item.id));
+
+    if (making.length) {
+      var made = el('div', { className: 'idlg-section', 'aria-label': t('item.madeByRecipes') }, [
+        el('h3', { className: 'idlg-section-title' }, [icon('pot', 15), el('span', {}, t('item.madeByRecipes'))])
+      ]);
+      making.forEach(function (recipe) { made.appendChild(madeByBlock(recipe)); });
+      content.appendChild(made);
+    }
+
+    if (giftEntries.length) {
+      content.appendChild(el('div', { className: 'idlg-section' }, [
+        el('h3', { className: 'idlg-section-title' }, [icon('heart', 15), el('span', {}, t('item.giftReactions'))]),
+        relationList(giftEntries, function (entry) {
+          var entryCharacter = store.getCharacter(entry.characterId);
+          return el('span', { className: 'gift-reaction-entry' }, [link('#/characters/' + entry.characterId, entryCharacter ? entryCharacter.name : t('common.unknown')), reactionBadge(entry.reaction)]);
+        })
+      ]));
+    }
+
+    if (quests.length) {
+      content.appendChild(el('div', { className: 'idlg-section' }, [
+        el('h3', { className: 'idlg-section-title' }, [icon('book', 15), el('span', {}, t('item.relatedQuests'))]),
+        relationList(quests, function (quest) { return link('#/quests/' + encodeURIComponent(quest.id), quest.title); })
+      ]));
+    }
+
+    if (chestEntries.length) {
+      content.appendChild(el('div', { className: 'idlg-section' }, [
+        el('h3', { className: 'idlg-section-title' }, [icon('bag', 15), el('span', {}, t('item.foundInChests'))]),
+        relationList(chestEntries, function (entry) {
+          var map = store.maps.get(String(entry.mapId));
+          var area = map && (map.areas || []).find(function (candidate) { return String(candidate.id) === String(entry.areaId); });
+          var mapLabel = String(map && (map.name || map.id) || entry.mapId);
+          var areaLabel = area && area.isParent ? t('maps.area.main') : (area && area.label && String(area.label) !== String(area.id) ? String(area.label) : null);
+          var label = areaLabel ? t('item.foundInChests.entryArea', { map: mapLabel, area: areaLabel, count: i18n.n(entry.count) }) : t('item.foundInChests.entry', { map: mapLabel, count: i18n.n(entry.count) });
+          var href = '#/maps/' + encodeURIComponent(entry.mapId) + (entry.areaId === null ? '' : '/' + encodeURIComponent(entry.areaId));
+          return link(href, label);
+        })
+      ]));
+    }
+
+    if (fish) {
+      content.appendChild(el('div', { className: 'idlg-section' }, [
+        el('h3', { className: 'idlg-section-title' }, [icon('fish', 15), el('span', {}, t('item.fishQuestion'))]),
+        link('#/fishing', t('item.openFishingInfo'), 'idlg-view')
+      ]));
+    }
+
+    var headingNode = el('div', { className: 'idlg-header-main' }, [
+      el('span', { className: 'idlg-head-tile' }, spriteImage(item.icon, '', 32)),
+      el('div', { className: 'idlg-head-copy' }, [
+        heading(2, name),
+        el('p', { className: 'idlg-kind', 'aria-label': t('item.type') + ': ' + kindLabel }, kindLabel)
+      ])
     ]);
-    showDialog(String(item.name), content, trigger);
+    showDialog(name, content, trigger, { heading: headingNode, headerClass: 'idlg-header', panelClass: 'idlg-panel' });
+    if (trigger && trigger.classList) {
+      trigger.classList.add('is-selected');
+      trigger.setAttribute('aria-current', 'true');
+      selectedTrigger = trigger;
+    }
   }
 
   function timeText(start, end) {
@@ -593,7 +844,7 @@
 
   GUIDE.ui = {
     init: init, el: el, append: append, button: button, heading: heading, link: link, rawValue: rawValue, badge: badge, seasonBadge: seasonBadge,
-    tooltip: tooltip, reactionLabel: reactionLabel, reactionBadge: reactionBadge, spriteImage: spriteImage, itemChip: itemChip, placeChips: placeChips,
+    tooltip: tooltip, reactionLabel: reactionLabel, reactionBadge: reactionBadge, spriteImage: spriteImage, itemChip: itemChip, itemCard: itemCard, itemKindLabel: itemKindLabel, placeChips: placeChips,
     emptyState: emptyState, notice: notice, datasetNotice: datasetNotice, field: field, tabs: tabs, segmented: segmented, collapsible: collapsible,
     pager: pager, table: table, showDialog: showDialog, closeDialog: closeCurrentDialog, showItem: showItem, timeText: timeText,
     fishingRequirements: fishingRequirements, icon: icon, sheet: sheet, closeSheet: closeSheet, ICONS: ICONS
