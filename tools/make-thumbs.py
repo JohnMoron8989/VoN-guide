@@ -6,6 +6,7 @@ Home page (and later pages) must not load those originals, so this script
 writes:
 
   assets/thumbs/portraits/<name>-sq.webp   480 x 480 square head/shoulders crop
+  assets/thumbs/portraits/<name>-hero.webp 840 x 1050 (4:5) upper-body hero crop
   assets/thumbs/maps/<room>.webp           720 px wide, original aspect ratio
   assets/thumbs/maps/<area>-card.webp      604 x 300 card preview crop
   assets/thumbs/maps/card-crops.json       card crop fractions of the source map
@@ -13,7 +14,9 @@ writes:
 
 Portrait crop rules: take the alpha bounding box, use a square whose side is
 min(bbox width, bbox height), centre it horizontally on the bbox and start at
-the bbox top.
+the bbox top. The hero crop uses a 4:5 box: the character fills about 76% of
+the width, centred on the bbox, with a 2.5% gap above the head. Transparent
+padding is added when the box reaches outside the source image.
 
 Requirements:
     pip install pillow
@@ -43,6 +46,11 @@ MAP_OUT = ROOT / "assets" / "thumbs" / "maps"
 
 PORTRAIT_SIZE = 480
 PORTRAIT_QUALITY = 82
+HERO_WIDTH = 840
+HERO_HEIGHT = 1050
+HERO_QUALITY = 82
+HERO_FILL = 0.76
+HERO_TOP_GAP = 0.025
 MAP_WIDTH = 720
 MAP_QUALITY = 80
 CARD_WIDTH = 604
@@ -83,6 +91,34 @@ def make_portrait(source: Path, target: Path) -> None:
         cropped = rgba.crop((crop_left, crop_top, crop_left + side, crop_top + side))
         resized = cropped.resize((PORTRAIT_SIZE, PORTRAIT_SIZE), Image.Resampling.LANCZOS)
         resized.save(target, "WEBP", quality=PORTRAIT_QUALITY, method=6)
+
+
+def make_hero(source: Path, target: Path) -> None:
+    with Image.open(source) as image:
+        rgba = image.convert("RGBA")
+        alpha = rgba.getchannel("A")
+        bbox = alpha.getbbox()
+        if bbox is None:
+            raise ValueError("image has no opaque pixels")
+        left, top, right, _bottom = bbox
+        width = right - left
+        # Keep the same breathing room as the design: the character fills about
+        # three quarters of the 4:5 hero width, with a small gap above the head.
+        crop_width = max(1, round(width / HERO_FILL))
+        crop_height = round(crop_width * 5 / 4)
+        crop_left = left + (width - crop_width) // 2
+        crop_top = top - round(crop_height * HERO_TOP_GAP)
+        pad_left = max(0, -crop_left)
+        pad_right = max(0, crop_left + crop_width - rgba.width)
+        pad_top = max(0, -crop_top)
+        pad_bottom = max(0, crop_top + crop_height - rgba.height)
+        canvas = Image.new("RGBA", (rgba.width + pad_left + pad_right, rgba.height + pad_top + pad_bottom), (0, 0, 0, 0))
+        canvas.paste(rgba, (pad_left, pad_top))
+        crop_left += pad_left
+        crop_top += pad_top
+        cropped = canvas.crop((crop_left, crop_top, crop_left + crop_width, crop_top + crop_height))
+        resized = cropped.resize((HERO_WIDTH, HERO_HEIGHT), Image.Resampling.LANCZOS)
+        resized.save(target, "WEBP", quality=HERO_QUALITY, method=6)
 
 
 def make_map(source: Path, target: Path) -> None:
@@ -175,13 +211,21 @@ def main() -> int:
 
     built = skipped = 0
     for source in sorted(ICON_DIR.glob("spr_picture_*.png")):
-        target = PORTRAIT_OUT / f"{portrait_name(source.name)}-sq.webp"
+        name = portrait_name(source.name)
+        target = PORTRAIT_OUT / f"{name}-sq.webp"
         if not needs_build(source, target, args.force):
             skipped += 1
+        else:
+            make_portrait(source, target)
+            built += 1
+            print(f"portrait {source.name} -> {target.relative_to(ROOT)}")
+        hero = PORTRAIT_OUT / f"{name}-hero.webp"
+        if not needs_build(source, hero, args.force):
+            skipped += 1
             continue
-        make_portrait(source, target)
+        make_hero(source, hero)
         built += 1
-        print(f"portrait {source.name} -> {target.relative_to(ROOT)}")
+        print(f"hero     {source.name} -> {hero.relative_to(ROOT)}")
 
     for source in sorted(MAP_DIR.glob("*.png")):
         target = MAP_OUT / f"{source.stem}.webp"
