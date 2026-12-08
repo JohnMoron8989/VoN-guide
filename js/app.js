@@ -278,6 +278,8 @@
     var nextRouteKey = routeKey(route); var changedPage = nextRouteKey !== lastRouteKey;
     var page = GUIDE.pages[route.page] || GUIDE.pages.home; var result = page.render(route, { store: store, source: loadResult.source });
     main.replaceChildren(result.node); updateNavigation(route);
+    if (route.page === 'characters' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'character-detail');
+    else document.body.removeAttribute('data-page');
     if (route.page === 'home') bindHomeSearch();
     document.title = t('app.documentTitle', { page: result.title, game: guideName() });
     main.focus({ preventScroll: true });

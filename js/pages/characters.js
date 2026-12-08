@@ -13,47 +13,386 @@
     return t('characters.birthdayValue', { season: String(character.birthday.season), day: n(character.birthday.day) });
   }
 
-  function preferenceGroup(label, ids, store) {
-    var ui = GUIDE.ui;
-    var knownIds = (ids || []).filter(function (id) {
-      var item = store.getItem(id);
-      return item && typeof item.name === 'string' && item.name.trim();
+  var REACTIONS = ['loved', 'liked', 'neutral', 'disliked', 'hated'];
+  var detailState = {
+    characterId: null, tab: 'gifts', reaction: null, query: '', category: 'all',
+    showUsedInRecipes: false, visible: 12, view: 'grid'
+  };
+  var detailObserver = null;
+
+  function resetDetailState(character) {
+    if (detailState.characterId === character.id) return;
+    detailState.characterId = character.id;
+    detailState.tab = 'gifts';
+    detailState.reaction = null;
+    detailState.query = '';
+    detailState.category = 'all';
+    detailState.showUsedInRecipes = false;
+    detailState.visible = 12;
+    detailState.view = 'grid';
+  }
+
+  function giftItems(gift, reaction, store) {
+    return (gift && gift[reaction] || []).map(function (id) { return store.getItem(id); }).filter(Boolean);
+  }
+
+  function giftCounts(gift, store) {
+    var counts = {};
+    REACTIONS.forEach(function (reaction) { counts[reaction] = giftItems(gift, reaction, store).length; });
+    return counts;
+  }
+
+  function defaultReaction(gift, counts) {
+    if (!gift) return null;
+    if (detailState.reaction && counts[detailState.reaction]) return detailState.reaction;
+    detailState.reaction = REACTIONS.find(function (reaction) { return counts[reaction] > 0; }) || 'neutral';
+    return detailState.reaction;
+  }
+
+  function detailSearch(input) {
+    var timer = null;
+    function commit() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (detailState.query === input.value) return;
+      var focus = document.activeElement === input;
+      var start = input.selectionStart;
+      var end = input.selectionEnd;
+      detailState.query = input.value;
+      detailState.visible = 12;
+      rerender('cd-search', focus ? [start, end] : null);
+    }
+    input.addEventListener('input', function () {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(commit, 150);
     });
-    return ui.el('section', { className: 'preference-group' }, [
-      ui.heading(4, label),
-      knownIds.length ? ui.el('div', { className: 'chip-list' }, knownIds.map(function (id) { return ui.itemChip(id); })) : ui.emptyState('notYet')
+  }
+
+  function detailTabs(active) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    var entries = [
+      { id: 'gifts', label: t('characters.gifts') },
+      { id: 'events', label: t('nav.events') },
+      { id: 'quests', label: t('nav.quests') }
+    ];
+    var list = ui.el('div', { className: 'cd-tabs', role: 'tablist', 'aria-label': t('characters.detailTabs') });
+    entries.forEach(function (entry, index) {
+      list.appendChild(ui.el('button', {
+        type: 'button', className: 'cd-tab', role: 'tab', id: 'cd-tab-' + entry.id,
+        'aria-selected': String(entry.id === active), 'aria-controls': entry.id === active ? 'cd-panel-' + entry.id : null,
+        tabindex: entry.id === active ? '0' : '-1', 'data-focus': 'cd-tab-' + entry.id,
+        onClick: function () { detailState.tab = entry.id; rerender('cd-tab-' + entry.id); },
+        onKeydown: function (event) {
+          var next = null;
+          if (event.key === 'ArrowRight') next = (index + 1) % entries.length;
+          else if (event.key === 'ArrowLeft') next = (index - 1 + entries.length) % entries.length;
+          else if (event.key === 'Home') next = 0;
+          else if (event.key === 'End') next = entries.length - 1;
+          if (next === null) return;
+          event.preventDefault();
+          detailState.tab = entries[next].id;
+          rerender('cd-tab-' + entries[next].id);
+        }
+      }, entry.label));
+    });
+    return list;
+  }
+
+  function detailEmpty(kind, title, hint) {
+    var ui = GUIDE.ui;
+    return ui.el('div', { className: 'cd-empty' }, [ui.icon(kind, 34), ui.heading(3, title), ui.el('p', {}, hint)]);
+  }
+
+  function eventsPanel(character, store) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    var events = store.lists.events.filter(function (event) { return event.characterId === character.id; });
+    if (!events.length) return detailEmpty('spark', t('characters.eventsEmptyTitle'), t('characters.eventsEmptyHint', { name: character.name }));
+    return ui.el('div', { className: 'cd-list' }, events.map(function (event) {
+      return ui.el('article', { className: 'cd-list-card' }, [
+        ui.el('span', { className: 'cd-list-icon' }, ui.icon('cal', 20)),
+        ui.el('span', { className: 'cd-list-body' }, [
+          ui.heading(3, event.title),
+          event.summary ? ui.el('p', {}, event.summary) : null
+        ])
+      ]);
+    }));
+  }
+
+  function questsPanel(character, store) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    var quests = store.questsByGiver.get(character.id) || [];
+    if (!quests.length) return detailEmpty('book', t('characters.questsEmptyTitle'), t('characters.questsEmptyHint', { name: character.name }));
+    return ui.el('div', {}, [
+      ui.el('h2', { className: 'visually-hidden' }, t('characters.relatedQuests')),
+      ui.el('div', { className: 'cd-list' }, quests.map(function (quest) {
+        var steps = (quest.steps || []).length;
+        return ui.el('a', { href: '#/quests/' + encodeURIComponent(quest.id), className: 'cd-list-card' }, [
+          ui.el('span', { className: 'cd-list-icon' }, ui.icon('book', 20)),
+          ui.el('span', { className: 'cd-list-body' }, [
+            ui.heading(3, quest.title),
+            ui.el('span', { className: 'cd-list-meta' }, GUIDE.i18n.plural('home.quests.steps', steps, { n: GUIDE.i18n.n(steps) }))
+          ]),
+          ui.el('span', { className: 'cd-list-chev' }, ui.icon('chev', 18))
+        ]);
+      }))
     ]);
   }
 
-  function giftPreferences(character, store) {
-    var ui = GUIDE.ui; var t = GUIDE.i18n.t; var gift = store.giftByCharacter.get(character.id);
+  function giftPanel(character, store, gift) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t; var n = GUIDE.i18n.n;
     if (!gift) return ui.emptyState('notFound');
-    return ui.el('div', { className: 'preference-groups' }, [
-      preferenceGroup(t('reaction.loved'), gift.loved, store),
-      preferenceGroup(t('reaction.liked'), gift.liked, store),
-      preferenceGroup(t('reaction.neutral'), gift.neutral, store),
-      preferenceGroup(t('reaction.disliked'), gift.disliked, store),
-      preferenceGroup(t('reaction.hated'), gift.hated, store)
+    var counts = giftCounts(gift, store);
+    var reaction = defaultReaction(gift, counts);
+    var group = giftItems(gift, reaction, store);
+    var kinds = [];
+    group.forEach(function (item) {
+      var kind = GUIDE.util.itemKind(item);
+      if (kinds.indexOf(kind) === -1) kinds.push(kind);
+    });
+    if (detailState.category !== 'all' && kinds.indexOf(detailState.category) === -1) detailState.category = 'all';
+
+    var reactionSeg = ui.segmented({
+      label: t('characters.giftPreferences'),
+      value: reaction,
+      className: 'cd-reactions',
+      options: REACTIONS.map(function (entry) {
+        return {
+          value: entry,
+          label: t('reaction.' + entry) + ' ' + n(counts[entry]),
+          disabled: counts[entry] === 0,
+          focusKey: 'cd-reaction-' + entry
+        };
+      }),
+      onChange: function (value) {
+        detailState.reaction = value;
+        detailState.category = 'all';
+        detailState.visible = 12;
+        rerender('cd-reaction-' + value);
+      }
+    });
+
+    var searchInput = ui.el('input', {
+      id: 'cd-item-search', type: 'search', value: detailState.query,
+      placeholder: t('characters.searchItemsPlaceholder'), 'aria-label': t('characters.searchItems'),
+      'data-focus': 'cd-search', autocomplete: 'off'
+    });
+    detailSearch(searchInput);
+    var search = ui.el('label', { className: 'cd-search' }, [ui.icon('search', 18), searchInput]);
+
+    var viewSeg = ui.segmented({
+      label: t('characters.itemViewLabel'),
+      value: detailState.view,
+      className: 'cd-view-toggle',
+      options: [
+        { value: 'grid', label: t('characters.viewGrid'), icon: 'grid', focusKey: 'cd-view-grid' },
+        { value: 'list', label: t('characters.viewList'), icon: 'list', focusKey: 'cd-view-list' }
+      ],
+      onChange: function (value) { detailState.view = value; rerender('cd-view-' + value); }
+    });
+
+    var chips = [chipNode(t('common.all'), {
+      pressed: detailState.category === 'all',
+      focusKey: 'cd-cat-all',
+      onClick: function () { detailState.category = 'all'; detailState.visible = 12; rerender('cd-cat-all'); }
+    })];
+    kinds.forEach(function (kind) {
+      chips.push(chipNode(ui.itemKindLabel(kind), {
+        pressed: detailState.category === kind,
+        focusKey: 'cd-cat-' + kind,
+        onClick: function () { detailState.category = kind; detailState.visible = 12; rerender('cd-cat-' + kind); }
+      }));
+    });
+    chips.push(chipNode(t('characters.usedInRecipes'), {
+      icon: 'bag',
+      className: 'cd-used-chip',
+      pressed: detailState.showUsedInRecipes,
+      focusKey: 'cd-used-recipes',
+      onClick: function () { detailState.showUsedInRecipes = !detailState.showUsedInRecipes; detailState.visible = 12; rerender('cd-used-recipes'); }
+    }));
+
+    var filtered = group.filter(function (item) {
+      if (detailState.category !== 'all' && GUIDE.util.itemKind(item) !== detailState.category) return false;
+      if (detailState.showUsedInRecipes && !(store.recipesUsingItem.get(item.id) || []).length) return false;
+      if (detailState.query) {
+        var haystack = String(item.name) + ' ' + ui.itemKindLabel(GUIDE.util.itemKind(item));
+        if (GUIDE.util.normalizeSearch(haystack).indexOf(GUIDE.util.normalizeSearch(detailState.query)) === -1) return false;
+      }
+      return true;
+    });
+    var visible = filtered.slice(0, detailState.visible);
+    var grid = visible.length ? ui.el('div', { className: 'cd-item-grid' + (detailState.view === 'list' ? ' is-list' : '') }, visible.map(function (item) {
+      return ui.itemCard(item.id, { compact: detailState.view === 'grid', characterId: character.id, focusKey: 'cd-item-' + item.id });
+    })) : ui.emptyState('noResults', t('characters.noItems'));
+
+    var remaining = filtered.length - visible.length;
+    var more = null;
+    if (remaining > 0) {
+      var nextItem = filtered[detailState.visible];
+      var moreCount = Math.min(24, remaining);
+      more = ui.el('div', { className: 'cd-show-more' }, ui.button(t('characters.showMoreItems', { n: n(moreCount) }), function () {
+        detailState.visible += 24;
+        rerender(nextItem ? 'cd-item-' + nextItem.id : 'cd-tab-gifts');
+      }, { className: 'cd-show-more-button', 'data-focus': 'cd-more' }));
+    }
+
+    return ui.el('div', {}, [
+      ui.el('div', { className: 'cd-gift-toolbar' }, [
+        reactionSeg,
+        ui.el('div', { className: 'cd-searchrow' }, [search, viewSeg]),
+        ui.el('div', { className: 'cd-category-chips', role: 'group', 'aria-label': t('item.category') }, chips)
+      ]),
+      grid,
+      more
     ]);
+  }
+
+  function heroPortrait(character) {
+    var ui = GUIDE.ui; var util = GUIDE.util; var source = util.thumb('hero', character.portrait);
+    if (!source) return ui.spriteImage(character.portrait, '', 420, 'cd-portrait-fallback');
+    var image = ui.el('img', {
+      className: 'cd-hero-portrait', src: source, alt: '', width: 840, height: 1050,
+      loading: 'eager', decoding: 'async', fetchpriority: 'high'
+    });
+    image.addEventListener('error', function () {
+      image.replaceWith(ui.spriteImage(character.portrait, '', 420, 'cd-portrait-fallback'));
+    }, { once: true });
+    return image;
+  }
+
+  function roleText(character) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t; var role = characterRole(character);
+    if (role) return ui.el('p', { className: 'cd-role' }, role);
+    return ui.el('p', { className: 'cd-role' }, [
+      ui.el('span', { 'aria-hidden': 'true' }, '—'),
+      ui.el('span', { className: 'visually-hidden' }, t('characters.noRole'))
+    ]);
+  }
+
+  function birthdayValue(character) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    if (!character.birthday) return ui.el('span', { className: 'unknown' }, t('common.unknown'));
+    return ui.el('span', { className: 'cd-season-value' }, [
+      seasonDot(character.birthday.season),
+      ui.el('span', {}, birthdayLabel(character))
+    ]);
+  }
+
+  function factRow(label, value) {
+    return GUIDE.ui.el('div', { className: 'cd-fact' }, [GUIDE.ui.el('dt', {}, label), GUIDE.ui.el('dd', {}, value)]);
+  }
+
+  function detailFacts(character) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    return ui.el('dl', { className: 'cd-facts' }, [
+      factRow(t('characters.birthday'), birthdayValue(character)),
+      factRow(t('characters.home'), character.home ? String(character.home) : ui.el('span', { className: 'unknown' }, t('common.unknown'))),
+      factRow(t('characters.romanceable'), character.romanceable === null || character.romanceable === undefined ? ui.el('span', { className: 'unknown' }, t('common.unknown')) : character.romanceable ? t('common.yes') : t('common.no'))
+    ]);
+  }
+
+  function mobileChips(character) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    var romance = character.romanceable === true ? t('characters.romanceYes') : character.romanceable === false ? t('characters.romanceNo') : t('common.unknown');
+    return ui.el('div', { className: 'cd-mobile-chips' }, [
+      ui.el('span', { className: 'cd-mobile-chip' }, [
+        character.birthday ? seasonDot(character.birthday.season) : null,
+        ui.el('span', {}, character.birthday ? birthdayLabel(character) : t('common.unknown'))
+      ]),
+      ui.el('span', { className: 'cd-mobile-chip' }, romance)
+    ]);
+  }
+
+  function shareCharacter(character) {
+    var t = GUIDE.i18n.t;
+    var status = document.querySelector('[data-cd-share-status]');
+    var data = { title: character.name, text: character.name, url: root.location.href };
+    function copied() {
+      if (!status) return;
+      status.textContent = t('characters.shareCopied');
+      setTimeout(function () { if (status) status.textContent = ''; }, 2400);
+    }
+    if (root.navigator && typeof root.navigator.share === 'function') {
+      root.navigator.share(data).catch(function () { /* The user dismissed the share sheet. */ });
+      return;
+    }
+    if (root.navigator && root.navigator.clipboard && typeof root.navigator.clipboard.writeText === 'function') {
+      root.navigator.clipboard.writeText(root.location.href).then(copied, function () { /* Clipboard permission denied. */ });
+    }
+  }
+
+  function mobileBar(character) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t;
+    return ui.el('div', { className: 'cd-mobile-bar' }, [
+      ui.el('a', { href: '#/characters', className: 'cd-mobile-back', 'aria-label': t('characters.backToList') }, ui.icon('chev', 20)),
+      ui.el('button', {
+        type: 'button', className: 'cd-mobile-share', 'aria-label': t('characters.share', { name: character.name }),
+        onClick: function () { shareCharacter(character); }
+      }, ui.icon('share', 20)),
+      ui.el('span', { className: 'visually-hidden', 'aria-live': 'polite', 'data-cd-share-status': '' })
+    ]);
+  }
+
+  function stickyHeader(character, meta) {
+    var ui = GUIDE.ui; var t = GUIDE.i18n.t; var source = GUIDE.util.thumb('hero', character.portrait);
+    return ui.el('div', { className: 'cd-mobile-sticky', 'data-cd-sticky': '' }, [
+      ui.el('a', { href: '#/characters', className: 'cd-sticky-back', 'aria-label': t('characters.backToList') }, ui.icon('chev', 18)),
+      source ? ui.el('img', { className: 'cd-sticky-avatar', src: source, alt: '', width: 36, height: 36, loading: 'lazy' }) : ui.spriteImage(character.portrait, '', 36, 'cd-sticky-avatar'),
+      ui.el('span', { className: 'cd-sticky-name' }, character.name),
+      ui.el('span', { className: 'cd-sticky-meta' }, meta)
+    ]);
+  }
+
+  function bindDetailObserver(node) {
+    if (detailObserver) { detailObserver.disconnect(); detailObserver = null; }
+    if (!root.IntersectionObserver) return;
+    var hero = node.querySelector('.cd-hero');
+    if (!hero) return;
+    detailObserver = new root.IntersectionObserver(function (entries) {
+      var entry = entries[entries.length - 1];
+      node.classList.toggle('is-scrolled', !entry.isIntersecting && entry.boundingClientRect.top < 0);
+    }, { threshold: 0 });
+    detailObserver.observe(hero);
   }
 
   function detail(character, context) {
     var ui = GUIDE.ui; var t = GUIDE.i18n.t; var store = context.store;
+    if (detailObserver) { detailObserver.disconnect(); detailObserver = null; }
     if (!character) return { node: ui.el('div', { className: 'page' }, [ui.heading(1, t('characters.notFound')), ui.emptyState('notFound'), ui.link('#/characters', t('common.back'))]), title: t('nav.characters') };
-    var events = store.lists.events.filter(function (event) { return event.characterId === character.id; });
-    var quests = store.questsByGiver.get(character.id) || [];
-    var notice = ui.datasetNotice('characters');
-    var node = ui.el('article', { className: 'page detail-page' }, [
-      ui.link('#/characters', t('characters.backToList'), 'back-link'),
-      notice,
-      ui.el('header', { className: 'character-hero' }, [ui.spriteImage(character.portrait, '', 144, 'portrait'), ui.el('div', {}, [ui.heading(1, character.name), character.desc ? ui.el('p', { className: 'lede' }, character.desc) : ui.emptyState('unknown'), ui.el('dl', { className: 'facts' }, [
-        ui.field(t('characters.birthday'), birthdayText(character)), ui.field(t('characters.home'), character.home || t('common.unknown')),
-        ui.field(t('characters.romanceable'), character.romanceable === null ? t('common.unknown') : character.romanceable ? t('common.yes') : t('common.no'))
-      ])])]),
-      ui.el('section', { className: 'panel' }, [ui.heading(2, t('characters.giftPreferences')), giftPreferences(character, store)]),
-      ui.el('section', { className: 'panel' }, [ui.heading(2, t('nav.events')), events.length ? ui.el('div', { className: 'card-list' }, events.map(function (event) { return ui.el('article', { className: 'mini-card' }, [ui.heading(3, event.title), ui.el('p', {}, event.summary)]); })) : ui.emptyState('notYet', t('empty.events'))]),
-      ui.el('section', { className: 'panel' }, [ui.heading(2, t('characters.relatedQuests')), quests.length ? ui.el('ul', { className: 'link-list' }, quests.map(function (quest) { return ui.el('li', {}, ui.link('#/quests/' + encodeURIComponent(quest.id), quest.title)); })) : ui.emptyState('notFound')])
+    resetDetailState(character);
+    var gift = store.giftByCharacter.get(character.id);
+    var counts = gift ? giftCounts(gift, store) : null;
+    var reaction = gift ? defaultReaction(gift, counts) : null;
+    var selectedPanel;
+    if (detailState.tab === 'events') selectedPanel = eventsPanel(character, store);
+    else if (detailState.tab === 'quests') selectedPanel = questsPanel(character, store);
+    else selectedPanel = giftPanel(character, store, gift);
+    var stickyMeta = reaction ? ui.reactionLabel(reaction) + ' · ' + GUIDE.i18n.n(counts[reaction]) : t(detailState.tab === 'events' ? 'nav.events' : detailState.tab === 'quests' ? 'nav.quests' : 'characters.gifts');
+    var panel = ui.el('div', {
+      className: 'cd-panel', id: 'cd-panel-' + detailState.tab, role: 'tabpanel',
+      'aria-labelledby': 'cd-tab-' + detailState.tab
+    }, selectedPanel);
+    var node = ui.el('article', { className: 'page cd-page' }, [
+      mobileBar(character),
+      stickyHeader(character, stickyMeta),
+      ui.datasetNotice('characters'),
+      ui.el('nav', { className: 'cd-breadcrumb-wrap' }, ui.link('#/characters', [
+        ui.el('span', { 'aria-hidden': 'true' }, '‹'),
+        ui.el('span', {}, t('nav.characters'))
+      ], 'cd-breadcrumb')),
+      ui.el('div', { className: 'cd-layout' }, [
+        ui.el('aside', { className: 'cd-hero' }, [
+          ui.el('div', { className: 'cd-portrait-wrap' }, [
+            ui.el('div', { className: 'cd-arch' }, heroPortrait(character)),
+            ui.el('span', { className: 'cd-moon', 'aria-hidden': 'true' }, ui.icon('moon', 40))
+          ]),
+          ui.heading(1, character.name, 'cd-name'),
+          roleText(character),
+          mobileChips(character),
+          detailFacts(character)
+        ]),
+        ui.el('section', { className: 'cd-main' }, [detailTabs(detailState.tab), panel])
+      ])
     ]);
+    bindDetailObserver(node);
     return { node: node, title: character.name };
   }
 
@@ -213,7 +552,7 @@
     children.push(ui.el('span', {}, label));
     return ui.el('button', {
       type: 'button',
-      className: 'chars-chip' + (options.accent ? ' chars-chip-accent' : ''),
+      className: 'chars-chip' + (options.accent ? ' chars-chip-accent' : '') + (options.className ? ' ' + options.className : ''),
       'aria-pressed': options.pressed === undefined ? null : String(!!options.pressed),
       'aria-haspopup': options.haspopup || null,
       'data-focus': options.focusKey || null,
