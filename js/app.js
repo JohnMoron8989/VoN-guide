@@ -279,12 +279,14 @@
     var page = GUIDE.pages[route.page] || GUIDE.pages.home; var result = page.render(route, { store: store, source: loadResult.source });
     main.replaceChildren(result.node); updateNavigation(route);
     if (route.page === 'characters' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'character-detail');
+    else if (route.page === 'fishing' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'fishing-detail');
     else document.body.removeAttribute('data-page');
     if (route.page === 'home') bindHomeSearch();
     document.title = t('app.documentTitle', { page: result.title, game: guideName() });
     main.focus({ preventScroll: true });
+    var sameFishing = route.page === 'fishing' && lastRouteKey !== null && lastRouteKey.split('|')[0] === 'fishing';
     lastRouteKey = nextRouteKey;
-    if (changedPage) resetPageScroll();
+    if (changedPage && !sameFishing) resetPageScroll();
   }
 
   function renderFailure() {

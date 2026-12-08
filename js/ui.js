@@ -8,9 +8,10 @@
   var openDialog = null;
   var selectedTrigger = null;
   var placeChipId = 0;
-  var openSheet = null;
-  var sheetLastFocus = null;
+  var sheetStack = [];
   var sheetId = 0;
+  var comboId = 0;
+  var activeComboClose = null;
   var SVG_NS = 'http://www.w3.org/2000/svg';
 
   var ICONS = {
@@ -37,7 +38,11 @@
     spark: '<path d="m12 3 1.7 5.3L19 10l-5.3 1.7L12 17l-1.7-5.3L5 10l5.3-1.7L12 3z"/><path d="M18 16l.7 2.3L21 19l-2.3.7L18 22l-.7-2.3L15 19l2.3-.7L18 16z"/>',
     book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16M8 7h8"/>',
     list: '<path d="M8 6h12M8 12h12M8 18h12"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/>',
-    share: '<path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>'
+    share: '<path d="M12 16V4M8 8l4-4 4 4"/><path d="M5 13v6a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-6"/>',
+    pin: '<path d="M12 21s-6-5.2-6-11a6 6 0 1 1 12 0c0 5.8-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
+    lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
+    check: '<path d="m5 12 4 4 10-10"/>',
+    chevDown: '<path d="m6 9 6 6 6-6"/>'
   };
 
   function t(key, params) { return i18n.t(key, params); }
@@ -375,6 +380,413 @@
     return wrapper;
   }
 
+  function combobox(config) {
+    config = config || {};
+    var uid = 'combo-' + (++comboId);
+    var wrapper = el('div', { className: 'ui-combo' + (config.className ? ' ' + config.className : '') });
+    var options = (config.options || []).slice();
+    var value = config.value;
+    var mobile = config.mobile === undefined
+      ? !!(root.matchMedia && root.matchMedia('(max-width: 899px)').matches)
+      : !!config.mobile;
+    var filtered = options.slice();
+    var activeIndex = 0;
+    var popover = null;
+    var currentList = null;
+    var outsideHandler = null;
+    var sheetHandle = null;
+    var sheetSearch = null;
+    var sheetListHost = null;
+    var trigger = el('button', {
+      type: 'button', className: 'ui-combo-trigger', role: 'combobox',
+      'aria-haspopup': 'listbox', 'aria-expanded': 'false', 'aria-controls': 'combo-list-' + uid
+    });
+    wrapper.appendChild(trigger);
+
+    function optionLabel(option) { return option ? String(option.label || '') : ''; }
+    function optionMeta(option) {
+      if (typeof config.meta === 'function') return config.meta(option) || '';
+      return option && option.meta ? String(option.meta) : '';
+    }
+    function selectedOption() {
+      return options.find(function (option) { return String(option.value) === String(value); }) || null;
+    }
+    function updateTrigger() {
+      var option = selectedOption();
+      trigger.replaceChildren(
+        icon(config.icon || 'pin', 18),
+        el('span', { className: 'ui-combo-value' }, optionLabel(option)),
+        el('span', { className: 'ui-combo-meta' }, optionMeta(option)),
+        icon('chevDown', 16)
+      );
+      trigger.classList.toggle('is-any', !option || String(option.value) === 'all');
+      trigger.setAttribute('aria-label', (config.label ? config.label + ': ' : '') + optionLabel(option));
+    }
+    function filterOptions(query) {
+      var normalized = util.normalizeSearch(query || '');
+      if (!normalized) return options.slice();
+      return options.filter(function (option) {
+        return util.normalizeSearch(optionLabel(option)).indexOf(normalized) !== -1;
+      });
+    }
+    function highlighted(label, query) {
+      var text = String(label);
+      if (!query || config.highlight === false) return [document.createTextNode(text)];
+      var index = text.toLocaleLowerCase().indexOf(String(query).toLocaleLowerCase());
+      if (index === -1) return [document.createTextNode(text)];
+      return [
+        document.createTextNode(text.slice(0, index)),
+        el('mark', {}, text.slice(index, index + query.length)),
+        document.createTextNode(text.slice(index + query.length))
+      ];
+    }
+    function emptyStateNode(query) {
+      return el('div', { className: 'ui-combo-empty' }, [
+        icon('moon', 28),
+        el('strong', {}, typeof config.emptyTitle === 'function' ? config.emptyTitle(query) : (config.emptyTitle || '')),
+        config.emptyHint ? el('p', {}, config.emptyHint) : null
+      ]);
+    }
+    function buildList(query) {
+      filtered = filterOptions(query);
+      if (!query && filtered.length) {
+        var selectedIndex = filtered.findIndex(function (option) { return String(option.value) === String(value); });
+        if (selectedIndex !== -1) activeIndex = selectedIndex;
+      }
+      if (activeIndex >= filtered.length) activeIndex = Math.max(0, filtered.length - 1);
+      var list = el('div', {
+        className: 'ui-combo-list', role: 'listbox', id: 'combo-list-' + uid,
+        'aria-label': config.label || ''
+      });
+      if (!filtered.length) {
+        list.appendChild(emptyStateNode(query));
+      } else {
+        if (query && typeof config.resultsLabel === 'function') {
+          list.appendChild(el('div', { className: 'ui-combo-results' }, config.resultsLabel(filtered.length)));
+        }
+        filtered.forEach(function (option, index) {
+          var selected = String(option.value) === String(value);
+          var row = el('button', {
+            type: 'button',
+            className: 'ui-combo-option' + (selected ? ' is-selected' : '') + (index === activeIndex ? ' is-active' : ''),
+            role: 'option', 'aria-selected': String(selected), id: 'combo-opt-' + uid + '-' + index,
+            onClick: function () { choose(option); }
+          }, [
+            el('span', { className: 'ui-combo-radio', 'aria-hidden': 'true' }),
+            el('span', { className: 'ui-combo-option-label' }, highlighted(optionLabel(option), query)),
+            el('span', { className: 'ui-combo-option-meta' }, optionMeta(option))
+          ]);
+          row.addEventListener('mousemove', function () {
+            if (activeIndex === index) return;
+            activeIndex = index;
+            updateActive();
+          });
+          list.appendChild(row);
+        });
+      }
+      currentList = list;
+      var activeInput = sheetSearch || (popover && popover.querySelector('.ui-combo-search'));
+      if (activeInput) activeInput.setAttribute('aria-activedescendant', filtered.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      return list;
+    }
+    function updateActive() {
+      if (!currentList) return;
+      Array.from(currentList.querySelectorAll('.ui-combo-option')).forEach(function (row, index) {
+        row.classList.toggle('is-active', index === activeIndex);
+        if (index === activeIndex) row.scrollIntoView({ block: 'nearest' });
+      });
+      var activeInput = sheetSearch || (popover && popover.querySelector('.ui-combo-search'));
+      if (activeInput) activeInput.setAttribute('aria-activedescendant', filtered.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+    }
+    function moveActive(step) {
+      if (!filtered.length) return;
+      activeIndex = (activeIndex + step + filtered.length) % filtered.length;
+      updateActive();
+    }
+    function handleKey(event) {
+      if (event.key === 'ArrowDown') { event.preventDefault(); moveActive(1); return; }
+      if (event.key === 'ArrowUp') { event.preventDefault(); moveActive(-1); return; }
+      if (event.key === 'Home') { event.preventDefault(); activeIndex = 0; updateActive(); return; }
+      if (event.key === 'End') { event.preventDefault(); activeIndex = Math.max(0, filtered.length - 1); updateActive(); return; }
+      if (event.key === 'Enter') {
+        if (!filtered.length) return;
+        event.preventDefault();
+        choose(filtered[activeIndex] || filtered[0]);
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (sheetHandle) sheetHandle.close();
+        else closePopover(true);
+      }
+    }
+    function choose(option) {
+      if (!option) return;
+      var changed = String(value) !== String(option.value);
+      value = option.value;
+      updateTrigger();
+      if (changed && typeof config.onChange === 'function') config.onChange(option.value);
+      if (sheetHandle) {
+        if (sheetListHost && sheetSearch) {
+          sheetListHost.replaceChildren(buildList(sheetSearch.value));
+          sheetSearch.focus();
+        }
+      } else {
+        closePopover(true);
+      }
+    }
+    function closePopover(focusTrigger) {
+      if (!popover) return;
+      popover.remove();
+      popover = null;
+      currentList = null;
+      wrapper.classList.remove('is-open');
+      trigger.setAttribute('aria-expanded', 'false');
+      if (outsideHandler) document.removeEventListener('pointerdown', outsideHandler, true);
+      outsideHandler = null;
+      if (activeComboClose === closePopover) activeComboClose = null;
+      if (focusTrigger) trigger.focus();
+    }
+    function openPopover() {
+      if (popover) return;
+      if (activeComboClose) activeComboClose();
+      wrapper.classList.add('is-open');
+      trigger.setAttribute('aria-expanded', 'true');
+      var search = el('input', {
+        type: 'search', className: 'ui-combo-search',
+        placeholder: config.searchPlaceholder || t('common.search'),
+        'aria-label': config.searchLabel || config.label || t('common.search'),
+        'aria-controls': 'combo-list-' + uid, 'aria-activedescendant': ''
+      });
+      var listHost = el('div', { className: 'ui-combo-list-host' });
+      search.addEventListener('input', function () {
+        listHost.replaceChildren(buildList(search.value));
+        search.setAttribute('aria-activedescendant', filtered.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      });
+      search.addEventListener('keydown', handleKey);
+      popover = el('div', { className: 'ui-combo-popover' }, [
+        el('label', { className: 'ui-combo-search-pill' }, [icon('search', 16), search]),
+        listHost,
+        config.hints ? el('div', { className: 'ui-combo-footer' }, config.hints) : null
+      ]);
+      listHost.replaceChildren(buildList(''));
+      wrapper.appendChild(popover);
+      activeComboClose = closePopover;
+      outsideHandler = function (event) {
+        if (!wrapper.isConnected) { closePopover(false); return; }
+        if (!wrapper.contains(event.target)) closePopover(false);
+      };
+      document.addEventListener('pointerdown', outsideHandler, true);
+      search.focus();
+      search.select();
+    }
+    function openMobileSheet() {
+      if (sheetHandle) return;
+      wrapper.classList.add('is-open');
+      trigger.setAttribute('aria-expanded', 'true');
+      sheetSearch = el('input', {
+        type: 'search', className: 'ui-combo-search',
+        placeholder: config.searchPlaceholder || t('common.search'),
+        'aria-label': config.searchLabel || config.label || t('common.search'),
+        'aria-controls': 'combo-list-' + uid, 'aria-activedescendant': ''
+      });
+      sheetListHost = el('div', { className: 'ui-combo-sheet-list' });
+      sheetSearch.addEventListener('input', function () {
+        sheetListHost.replaceChildren(buildList(sheetSearch.value));
+      });
+      sheetSearch.addEventListener('keydown', handleKey);
+      var done = button(config.doneLabel || t('common.close'), function () {
+        if (sheetHandle) sheetHandle.close();
+      }, { className: 'ui-combo-done' });
+      var body = el('div', { className: 'ui-combo-sheet' }, [
+        el('label', { className: 'ui-combo-search-pill' }, [icon('search', 16), sheetSearch]),
+        sheetListHost,
+        el('div', { className: 'ui-combo-sheet-footer' }, done)
+      ]);
+      sheetListHost.replaceChildren(buildList(''));
+      sheetHandle = sheet({
+        title: config.sheetTitle || config.label || '',
+        content: body,
+        panelClass: 'ui-combo-sheet-panel',
+        stack: true,
+        initialFocus: '.ui-combo-search',
+        onClose: function () {
+          sheetHandle = null;
+          sheetSearch = null;
+          sheetListHost = null;
+          currentList = null;
+          wrapper.classList.remove('is-open');
+          trigger.setAttribute('aria-expanded', 'false');
+        }
+      });
+    }
+    trigger.addEventListener('click', function () {
+      if (sheetHandle) return;
+      if (popover) closePopover(false);
+      else if (mobile) openMobileSheet();
+      else openPopover();
+    });
+    trigger.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (mobile) openMobileSheet(); else openPopover();
+      } else if (event.key === 'Escape') {
+        closePopover(false);
+      }
+    });
+    updateTrigger();
+    wrapper.setValue = function (next) {
+      value = next;
+      updateTrigger();
+      if (popover) {
+        var host = popover.querySelector('.ui-combo-list-host');
+        var search = popover.querySelector('.ui-combo-search');
+        if (host) host.replaceChildren(buildList(search ? search.value : ''));
+      }
+      if (sheetHandle && sheetListHost && sheetSearch) {
+        sheetListHost.replaceChildren(buildList(sheetSearch.value));
+      }
+    };
+    wrapper.open = function () {
+      if (mobile) openMobileSheet(); else openPopover();
+    };
+    wrapper.close = function () {
+      if (sheetHandle) sheetHandle.close(); else closePopover(false);
+    };
+    return wrapper;
+  }
+
+  function seasonChips(config) {
+    config = config || {};
+    var wrapper = el('div', {
+      className: 'season-chips ui-season-chips' + (config.className ? ' ' + config.className : ''),
+      role: 'group', 'aria-label': config.label || ''
+    });
+    var buttons = [];
+    var entries = [];
+    if (config.includeAny !== false) entries.push({ value: null, label: config.anyLabel || t('common.any') });
+    (config.seasons || []).forEach(function (season) {
+      entries.push({ value: season, season: season, label: t('season.' + season) });
+    });
+    function setValue(next) {
+      buttons.forEach(function (buttonNode) {
+        var active = String(buttonNode.__seasonValue) === String(next);
+        buttonNode.setAttribute('aria-pressed', String(active));
+        buttonNode.classList.toggle('is-selected', active);
+      });
+      wrapper.__seasonValue = next;
+    }
+    entries.forEach(function (entry) {
+      var buttonNode = el('button', {
+        type: 'button',
+        className: 'season-chip' + (entry.season ? ' ui-season-chip' : ' ui-season-chip-any'),
+        'aria-pressed': 'false',
+        onClick: function () {
+          setValue(entry.value);
+          if (typeof config.onChange === 'function') config.onChange(entry.value);
+        }
+      }, [
+        entry.season ? el('span', {
+          className: 'season-dot', 'aria-hidden': 'true',
+          style: '--season-color:var(--season-' + entry.season + ')'
+        }) : null,
+        el('span', {}, entry.label)
+      ]);
+      buttonNode.__seasonValue = entry.value;
+      buttons.push(buttonNode);
+      wrapper.appendChild(buttonNode);
+    });
+    wrapper.setValue = setValue;
+    wrapper.setValue(config.value === undefined ? null : config.value);
+    return wrapper;
+  }
+
+  function timeControl(config) {
+    config = config || {};
+    var mode = config.mode === 'pick' ? 'pick' : 'any';
+    var hour = Number(config.hour);
+    if (!Number.isFinite(hour)) hour = 10;
+    hour = Math.max(0, Math.min(23, Math.round(hour)));
+    var frame = null;
+    function clock(value) { return String(value) + ':00'; }
+    var wrapper = el('div', { className: 'ui-time' + (config.className ? ' ' + config.className : '') });
+    var valueNode = el('span', { className: 'ui-hour-value' }, clock(hour));
+    var input = el('input', {
+      type: 'range', className: 'ui-hour-input', min: '0', max: '23', step: '1',
+      value: String(hour), 'aria-label': config.hourLabel || config.label || '',
+      'aria-valuetext': clock(hour)
+    });
+    var slider = el('div', { className: 'ui-hour-slider' }, [
+      el('div', { className: 'ui-hour-head' }, [
+        el('span', { className: 'ui-hour-caption' }, config.hourLabel || ''),
+        valueNode
+      ]),
+      input,
+      el('div', { className: 'ui-hour-ticks', 'aria-hidden': 'true' }, ['0', '6', '12', '18', '24'].map(function (label) {
+        return el('span', {}, label);
+      }))
+    ]);
+    function paint() {
+      valueNode.textContent = clock(hour);
+      input.value = String(hour);
+      input.style.setProperty('--hour-pct', (hour / 23 * 100) + '%');
+      input.setAttribute('aria-valuetext', clock(hour));
+    }
+    function schedule() {
+      if (frame !== null) return;
+      var raf = root.requestAnimationFrame || function (callback) { return setTimeout(callback, 16); };
+      frame = raf(function () {
+        frame = null;
+        if (typeof config.onChange === 'function') config.onChange(mode, hour);
+      });
+    }
+    function setHour(next, notify) {
+      var parsed = Number(next);
+      if (!Number.isFinite(parsed)) return;
+      hour = Math.max(0, Math.min(23, Math.round(parsed)));
+      paint();
+      if (notify) schedule();
+    }
+    var seg = segmented({
+      options: [
+        { value: 'any', label: config.anyLabel || t('common.any') },
+        { value: 'pick', label: config.pickLabel || t('common.yes') }
+      ],
+      value: mode,
+      label: config.label || '',
+      onChange: function (next) {
+        setMode(next, false);
+        schedule();
+      }
+    });
+    function setMode(next, notify) {
+      mode = next === 'pick' ? 'pick' : 'any';
+      seg.setValue(mode);
+      slider.hidden = mode !== 'pick';
+      wrapper.classList.toggle('is-picking', mode === 'pick');
+      if (notify) schedule();
+    }
+    input.addEventListener('input', function () {
+      setHour(input.value, true);
+    });
+    input.addEventListener('keydown', function (event) {
+      if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
+      event.preventDefault();
+      setHour(hour + (event.key === 'PageUp' ? 3 : -3), true);
+    });
+    wrapper.appendChild(el('div', { className: 'ui-time-top' }, [
+      el('span', { className: 'ui-time-label' }, config.label || ''),
+      seg
+    ]));
+    wrapper.appendChild(slider);
+    wrapper.setMode = function (next, notify) { setMode(next, notify); };
+    wrapper.setHour = function (next, notify) { setHour(next, notify); };
+    wrapper.getMode = function () { return mode; };
+    wrapper.getHour = function () { return hour; };
+    setMode(mode, false);
+    paint();
+    return wrapper;
+  }
 
   function collapsible(title, content, open) {
     return el('details', { className: 'collapsible', open: !!open }, [el('summary', {}, title), el('div', { className: 'collapsible-body' }, content)]);
@@ -524,43 +936,56 @@
     if (initial) initial.focus();
   }
 
+  function removeSheet(entry, restoreFocus) {
+    var index = sheetStack.indexOf(entry);
+    if (index === -1) return;
+    sheetStack.splice(index, 1);
+    entry.overlay.remove();
+    if (!sheetStack.length) document.body.classList.remove('sheet-open');
+    if (restoreFocus !== false && entry.lastFocus && document.contains(entry.lastFocus)) entry.lastFocus.focus();
+    if (typeof entry.onClose === 'function') entry.onClose();
+  }
+
   function closeSheet() {
-    if (!openSheet) return;
-    var overlay = openSheet;
-    var onClose = overlay.__onClose;
-    openSheet = null;
-    overlay.remove();
-    document.body.classList.remove('sheet-open');
-    if (sheetLastFocus && document.contains(sheetLastFocus)) sheetLastFocus.focus();
-    sheetLastFocus = null;
-    if (typeof onClose === 'function') onClose();
+    var last = sheetStack[sheetStack.length - 1];
+    while (sheetStack.length) removeSheet(sheetStack[sheetStack.length - 1], false);
+    if (last && last.lastFocus && document.contains(last.lastFocus)) last.lastFocus.focus();
   }
 
   function sheet(config) {
-    closeSheet();
     config = config || {};
-    sheetLastFocus = document.activeElement;
+    if (!config.stack) closeSheet();
+    var entry = {
+      overlay: null,
+      lastFocus: document.activeElement,
+      onClose: config.onClose
+    };
     var title = config.title || '';
     var titleId = 'sheet-title-' + (++sheetId);
-    var closeButton = button(t('common.close'), function () { closeSheet(); }, { className: 'sheet-close icon-button' });
+    var closeButton = button(t('common.close'), function () { removeSheet(entry, true); }, { className: 'sheet-close icon-button' });
     closeButton.replaceChildren(icon('x', 20));
     closeButton.setAttribute('aria-label', t('common.close'));
     var grab = el('div', { className: 'sheet-grab', 'aria-hidden': 'true' }, el('span', {}));
+    var headerChildren = [heading(2, title, 'sheet-title')];
+    if (config.action) headerChildren.push(config.action);
+    headerChildren.push(closeButton);
     var panel = el('div', {
-      className: 'sheet-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1'
+      className: 'sheet-panel' + (config.panelClass ? ' ' + config.panelClass : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1'
     }, [
       grab,
-      el('div', { className: 'sheet-header' }, [heading(2, title, 'sheet-title'), closeButton]),
+      el('div', { className: 'sheet-header' }, headerChildren),
       el('div', { className: 'sheet-body' }, config.content || null)
     ]);
     panel.querySelector('.sheet-title').id = titleId;
     var overlay = el('div', {
       className: 'sheet-overlay',
-      onMouseDown: function (event) { if (event.target === overlay) closeSheet(); }
+      onMouseDown: function (event) { if (event.target === overlay) removeSheet(entry, true); }
     }, panel);
-    overlay.__onClose = config.onClose;
+    entry.overlay = overlay;
+    overlay.style.zIndex = String(120 + sheetStack.length);
     overlay.addEventListener('keydown', function (event) {
-      if (event.key === 'Escape') { event.preventDefault(); closeSheet(); return; }
+      if (sheetStack[sheetStack.length - 1] !== entry) return;
+      if (event.key === 'Escape') { event.preventDefault(); removeSheet(entry, true); return; }
       if (event.key !== 'Tab') return;
       var focusable = Array.from(panel.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),[tabindex]:not([tabindex="-1"])'));
       if (!focusable.length) { event.preventDefault(); panel.focus(); return; }
@@ -594,16 +1019,17 @@
       if (!drag.active) return;
       var shouldClose = drag.distance > 90;
       resetDrag();
-      if (shouldClose) closeSheet();
+      if (shouldClose) removeSheet(entry, true);
     }
     panel.addEventListener('pointerup', endDrag);
     panel.addEventListener('pointercancel', endDrag);
     document.body.appendChild(overlay);
     document.body.classList.add('sheet-open');
-    openSheet = overlay;
-    var initial = panel.querySelector('.sheet-close') || panel.querySelector('button,a,input,[tabindex="0"]');
+    sheetStack.push(entry);
+    var initial = (config.initialFocus && panel.querySelector(config.initialFocus)) ||
+      panel.querySelector('.sheet-close') || panel.querySelector('button,a,input,[tabindex="0"]');
     if (initial) initial.focus();
-    return { close: closeSheet, panel: panel };
+    return { close: function () { removeSheet(entry, true); }, panel: panel };
   }
 
   function relationList(entries, render, emptyKind) {
@@ -918,6 +1344,7 @@
     tooltip: tooltip, reactionLabel: reactionLabel, reactionBadge: reactionBadge, spriteImage: spriteImage, itemChip: itemChip, itemCard: itemCard, itemKindLabel: itemKindLabel, placeChips: placeChips,
     emptyState: emptyState, notice: notice, datasetNotice: datasetNotice, field: field, tabs: tabs, segmented: segmented, collapsible: collapsible,
     pager: pager, table: table, showDialog: showDialog, closeDialog: closeCurrentDialog, showItem: showItem, timeText: timeText,
-    fishingRequirements: fishingRequirements, icon: icon, sheet: sheet, closeSheet: closeSheet, ICONS: ICONS
+    fishingRequirements: fishingRequirements, icon: icon, sheet: sheet, closeSheet: closeSheet, ICONS: ICONS,
+    combobox: combobox, seasonChips: seasonChips, timeControl: timeControl
   };
 })(window);

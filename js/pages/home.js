@@ -29,7 +29,7 @@
     return text(item.name);
   }
 
-  function seasonLabel(season) { return GUIDE.i18n.t('fishing.rates.season.' + season); }
+  function seasonLabel(season) { return GUIDE.i18n.t('season.' + season); }
 
   function seasonColor(season) { return '--dot: var(--season-' + season + ')'; }
 
