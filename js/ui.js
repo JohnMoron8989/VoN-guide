@@ -25,6 +25,7 @@
     chev: '<path d="m9 6 6 6-6 6"/>',
     arrow: '<path d="M5 12h14M13 6l6 6-6 6"/>',
     heart: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/>',
+    heartOff: '<path d="M12 20s-7-4.5-7-10a4 4 0 0 1 7-2.5A4 4 0 0 1 19 10c0 5.5-7 10-7 10z"/><path d="M4 4l16 16"/>',
     pot: '<path d="M4 11h16v5a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4z"/><path d="M8 7c0-1.5 1-1.5 1-3M13 7c0-1.5 1-1.5 1-3"/>',
     scroll: '<path d="M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2z"/><path d="M7 4a2 2 0 0 0-2 2v1h2M10 9h6M10 13h6"/>',
     cal: '<rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/>',
@@ -160,6 +161,15 @@
 
   function reactionBadge(reaction) {
     return badge(reactionLabel(reaction), 'reaction-' + reaction);
+  }
+
+  function reactionByLabel(reaction) {
+    if (reaction === 'loved') return t('item.reactionBy.loved');
+    if (reaction === 'liked') return t('item.reactionBy.liked');
+    if (reaction === 'neutral') return t('item.reactionBy.neutral');
+    if (reaction === 'disliked') return t('item.reactionBy.disliked');
+    if (reaction === 'hated') return t('item.reactionBy.hated');
+    return reactionLabel(reaction);
   }
 
   function spriteImage(spriteName, alt, size, className) {
@@ -601,6 +611,53 @@
     return el('ul', { className: 'relation-list' }, entries.map(function (entry) { return el('li', {}, render(entry)); }));
   }
 
+  function characterAvatar(character) {
+    var source = character ? util.thumb('portrait', character.portrait) : null;
+    function fallback() {
+      return el('span', {
+        className: 'idlg-who-avatar idlg-who-avatar-fallback',
+        'aria-hidden': 'true'
+      }, icon('users', 18));
+    }
+    if (!source) return fallback();
+    var image = el('img', {
+      className: 'idlg-who-avatar', src: source, alt: '', width: 40, height: 40,
+      loading: 'lazy', decoding: 'async'
+    });
+    image.addEventListener('error', function () { image.replaceWith(fallback()); }, { once: true });
+    return image;
+  }
+
+  function whoGroup(reaction, entries) {
+    return el('div', { className: 'idlg-who-group idlg-who-group-' + reaction }, [
+      el('h4', { className: 'idlg-who-label' }, [
+        el('span', { className: 'idlg-who-dot', 'aria-hidden': 'true' }),
+        el('span', {}, reactionByLabel(reaction))
+      ]),
+      el('div', { className: 'idlg-who-people' }, entries.map(function (entry) {
+        var entryCharacter = store.getCharacter(entry.characterId);
+        var name = entryCharacter ? String(entryCharacter.name) : t('common.unknown');
+        return link('#/characters/' + entry.characterId, [
+          characterAvatar(entryCharacter),
+          el('span', { className: 'idlg-who-name' }, name)
+        ], 'idlg-who-person');
+      }))
+    ]);
+  }
+
+  function whoSection(title, iconName, reactions, groups) {
+    var active = reactions.filter(function (reaction) {
+      return groups[reaction] && groups[reaction].length;
+    });
+    if (!active.length) return null;
+    return el('div', { className: 'idlg-section idlg-who-section' }, [
+      el('h3', { className: 'idlg-section-title' }, [icon(iconName, 15), el('span', {}, title)]),
+      el('div', { className: 'idlg-who-groups' }, active.map(function (reaction) {
+        return whoGroup(reaction, groups[reaction]);
+      }))
+    ]);
+  }
+
   function requiredItemCount(recipe, itemId) {
     var total = 0;
     (recipe.ingredients || []).forEach(function (ingredient) {
@@ -753,13 +810,27 @@
     }
 
     if (giftEntries.length) {
-      content.appendChild(el('div', { className: 'idlg-section' }, [
-        el('h3', { className: 'idlg-section-title' }, [icon('heart', 15), el('span', {}, t('item.giftReactions'))]),
-        relationList(giftEntries, function (entry) {
-          var entryCharacter = store.getCharacter(entry.characterId);
-          return el('span', { className: 'gift-reaction-entry' }, [link('#/characters/' + entry.characterId, entryCharacter ? entryCharacter.name : t('common.unknown')), reactionBadge(entry.reaction)]);
-        })
-      ]));
+      var giftGroups = {};
+      GUIDE.storeLogic.REACTIONS.forEach(function (reaction) { giftGroups[reaction] = []; });
+      giftEntries.forEach(function (entry) {
+        if (giftGroups[entry.reaction]) giftGroups[entry.reaction].push(entry);
+      });
+      var likes = whoSection(t('item.whoLikesIt'), 'heart', ['loved', 'liked'], giftGroups);
+      if (likes) content.appendChild(likes);
+      var dislikes = whoSection(t('item.whoDislikesIt'), 'heartOff', ['disliked', 'hated'], giftGroups);
+      if (dislikes) content.appendChild(dislikes);
+      if (giftGroups.neutral.length) {
+        content.appendChild(el('details', { className: 'idlg-section idlg-who-section idlg-who-neutral' }, [
+          el('summary', { className: 'idlg-who-summary' }, [
+            el('span', { className: 'idlg-who-summary-main' }, [icon('users', 15), el('span', {}, t('item.neutralReactions'))]),
+            el('span', { className: 'idlg-who-summary-side' }, [
+              el('span', { className: 'idlg-who-count' }, i18n.n(giftGroups.neutral.length)),
+              el('span', { className: 'idlg-who-summary-chev' }, icon('chev', 16))
+            ])
+          ]),
+          el('div', { className: 'idlg-who-groups' }, [whoGroup('neutral', giftGroups.neutral)])
+        ]));
+      }
     }
 
     if (quests.length) {
