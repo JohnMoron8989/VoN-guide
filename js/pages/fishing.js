@@ -32,11 +32,74 @@
   var expandedPlaces = new Set();
   var lastView = null;
   var savedListScroll = 0;
+  var paneFirstRender = true;
+  var lastPaneSpeciesId = null;
+  var paneRenderState = { opening: false, switching: false, pulseId: null };
+  var paneReturnFocusId = null;
+  var paneClosing = false;
 
   function t(key, params) { return i18n.t(key, params); }
 
   function isMobile() {
     return !!(root.matchMedia && root.matchMedia('(max-width: 899px)').matches);
+  }
+
+  function reducedMotion() {
+    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function cardRects() {
+    var rects = {};
+    if (!root.document) return rects;
+    root.document.querySelectorAll('.fsh-card[data-fish-id]').forEach(function (card) {
+      rects[card.getAttribute('data-fish-id')] = card.getBoundingClientRect();
+    });
+    return rects;
+  }
+
+  function scheduleFlip(oldRects) {
+    if (!oldRects || reducedMotion() || !root.requestAnimationFrame) return;
+    root.requestAnimationFrame(function () {
+      if (reducedMotion()) return;
+      var cards = root.document.querySelectorAll('.fsh-card[data-fish-id]');
+      if (cards.length > 40) return;
+      cards.forEach(function (card) {
+        var oldRect = oldRects[card.getAttribute('data-fish-id')];
+        if (!oldRect || typeof card.animate !== 'function') return;
+        var rect = card.getBoundingClientRect();
+        var dx = oldRect.left - rect.left;
+        var dy = oldRect.top - rect.top;
+        if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return;
+        card.animate([
+          { transform: 'translate(' + dx + 'px,' + dy + 'px)' },
+          { transform: 'translate(0,0)' }
+        ], { duration: 220, easing: 'cubic-bezier(.2,.7,.2,1)' });
+      });
+    });
+  }
+
+  function focusAfterRender(selector) {
+    var focus = function () {
+      var node = root.document && root.document.querySelector(selector);
+      if (node) node.focus({ preventScroll: true });
+    };
+    if (root.requestAnimationFrame) root.requestAnimationFrame(focus); else root.setTimeout(focus, 0);
+  }
+
+  function focusCard(id) {
+    if (id === null || id === undefined) return;
+    focusAfterRender('.fsh-card[data-fish-id="' + String(id) + '"]');
+  }
+
+  function announcePane(name) {
+    if (!refs.liveRegion) return;
+    var message = t('fishing.detail.showing', { name: name });
+    refs.liveRegion.textContent = '';
+    if (root.requestAnimationFrame) {
+      root.requestAnimationFrame(function () { if (refs.liveRegion) refs.liveRegion.textContent = message; });
+    } else {
+      root.setTimeout(function () { if (refs.liveRegion) refs.liveRegion.textContent = message; }, 0);
+    }
   }
 
   function clock(hour) { return String(hour) + ':00'; }
@@ -391,6 +454,7 @@
     var species = entry.species;
     var view = entry.view;
     var selected = !isMobile() && Number(state.selectedSpeciesId) === Number(species.id);
+    var pulse = selected && paneRenderState.pulseId !== null && Number(paneRenderState.pulseId) === Number(species.id);
     var href = '#/fishing/' + species.id;
     var chanceLabel = formatChance(view.total);
     var priceText = i18n.n(species.price);
@@ -413,11 +477,24 @@
       seasonLabel(view.seasons),
       hoursText(view.hours)
     ].join(', ');
+    var status = statusChip(view);
+    var badges = [];
+    if (selected) badges.push(ui.el('span', { className: 'fsh-viewing' }, [
+      t('fishing.detail.viewing'),
+      ui.icon('chev', 12)
+    ]));
+    if (status) badges.push(status);
     var card = ui.el('a', {
       href: href,
-      className: 'fsh-card' + (view.status === 'catchable' ? ' is-catchable' : '') + (selected ? ' is-selected' : ''),
+      className: 'fsh-card' + (view.status === 'catchable' ? ' is-catchable' : '') + (selected ? ' is-selected' : '') + (pulse ? ' just-selected' : ''),
+      'data-fish-id': species.id,
       'aria-label': aria,
+      'aria-current': selected ? 'true' : null,
       onClick: function (event) {
+        if (paneClosing) {
+          event.preventDefault();
+          return;
+        }
         if (!isMobile() && Number(state.selectedSpeciesId) === Number(species.id)) {
           event.preventDefault();
           closeDetail();
@@ -430,7 +507,7 @@
           ui.el('span', { className: 'fsh-card-name' }, species.name),
           ui.el('span', { className: 'fsh-card-meta' }, cardMeta)
         ]),
-        statusChip(view)
+        badges.length ? ui.el('div', { className: 'fsh-card-badges' }, badges) : null
       ]),
       ui.el('div', { className: 'fsh-card-chance' }, [
         ui.el('span', { className: 'fsh-card-total' }, chanceLabel),
@@ -818,12 +895,36 @@
             state.sort = value;
             savePreferences();
             drawResults();
-            var target = refs.resultsRoot && refs.resultsRoot.querySelector('.fsh-sort .segmented-option.is-selected');
+            var sortHost = refs.resultsHeaderHost || refs.resultsRoot;
+            var target = sortHost && sortHost.querySelector('.fsh-sort .segmented-option.is-selected');
             if (target) target.focus();
           }
         })
       ])
     ]);
+  }
+
+  function paneNode() {
+    var close = ui.el('button', {
+      type: 'button',
+      className: 'fsh-pane-close',
+      'aria-label': t('fishing.detail.close'),
+      onClick: closeDetail
+    }, ui.icon('x', 18));
+    var barCopy = ui.el('div', {
+      className: 'fsh-pane-bar-copy' + (paneRenderState.switching ? ' is-swapping' : '')
+    });
+    var bar = ui.el('div', { className: 'fsh-pane-bar' }, [barCopy, close]);
+    var body = ui.el('div', { className: 'fsh-pane-body' });
+    var pane = ui.el('aside', {
+      className: 'fsh-pane' + (paneRenderState.opening ? ' is-opening' : ''),
+      role: 'complementary',
+      'aria-labelledby': 'fish-pane-title'
+    }, [bar, body]);
+    refs.paneHost = pane;
+    refs.paneBarCopy = barCopy;
+    refs.paneBodyHost = body;
+    return pane;
   }
 
   function drawResults() {
@@ -840,24 +941,46 @@
       return;
     }
     var species = selectedSpecies();
-    var header = resultsHeader(visible);
-    var body;
+    var currentId = species ? Number(species.id) : null;
+    var first = paneFirstRender;
+    var previousId = lastPaneSpeciesId;
+    var opening = !!species && !first && previousId === null;
+    var switching = !!species && !first && previousId !== null && previousId !== currentId;
+    var closing = !species && !first && previousId !== null;
+    paneFirstRender = false;
+    paneRenderState = {
+      opening: opening,
+      switching: switching,
+      pulseId: opening || switching ? currentId : null
+    };
+    lastPaneSpeciesId = currentId;
+    var oldRects = (opening || closing) && !reducedMotion() ? cardRects() : null;
+    if (refs.resultsHeaderHost) refs.resultsHeaderHost.replaceChildren(resultsHeader(visible));
     if (species) {
-      var resultsCol = ui.el('div', { className: 'fsh-results-col' }, cardsGrid(visible));
-      var detailHost = ui.el('aside', { className: 'fsh-detail' });
-      var layout = ui.el('div', { className: 'fsh-layout has-detail' }, [resultsCol, detailHost]);
-      refs.detailHost = detailHost;
-      body = layout;
+      refs.resultsRoot.className = 'fsh-results has-pane';
+      refs.resultsRoot.replaceChildren(cardsGrid(visible), paneNode());
+      drawDetail();
+      if (opening) focusAfterRender('#fish-pane-title');
+      if (switching) {
+        announcePane(species.name);
+        focusCard(species.id);
+      }
     } else {
-      refs.detailHost = null;
-      body = cardsGrid(visible);
+      refs.resultsRoot.className = 'fsh-results';
+      refs.resultsRoot.replaceChildren(cardsGrid(visible));
+      refs.paneHost = null;
+      refs.paneBarCopy = null;
+      refs.paneBodyHost = null;
+      if (closing && paneReturnFocusId !== null) {
+        focusCard(paneReturnFocusId);
+        paneReturnFocusId = null;
+      }
     }
-    refs.resultsRoot.replaceChildren(header, body);
-    if (species) drawDetail();
+    scheduleFlip(oldRects);
   }
 
   function drawDetail() {
-    var host = refs.detailHost || refs.mobileDetailHost;
+    var host = refs.paneBodyHost || refs.mobileDetailHost;
     if (!host) return;
     var species = selectedSpecies();
     if (!species) { host.replaceChildren(); return; }
@@ -875,25 +998,33 @@
     var itemInfo = ui.button(t('fishing.detail.itemInfo'), function (event) {
       ui.showItem(species.id, event.currentTarget);
     }, { className: 'text-button fsh-iteminfo' });
-    var close = ui.el('button', {
-      type: 'button', className: 'icon-button fsh-detail-close', 'aria-label': t('common.close'), onClick: closeDetail
-    }, ui.icon('x', 20));
-    var titleTag = mobile ? 'h1' : 'h2';
-    var header = ui.el('div', { className: 'fsh-detail-head' }, [
-      ui.el('span', { className: 'fsh-detail-tile' }, ui.spriteImage(species.icon, '', 40)),
-      ui.el('div', { className: 'fsh-detail-head-copy' }, [
-        ui.el(titleTag, { className: 'fsh-detail-name' }, species.name),
-        ui.el('p', { className: 'fsh-detail-sub' }, [
-          i18n.plural('fishing.detail.species', species.variantCount, { n: i18n.n(species.variantCount) }),
-          ' · ',
-          itemInfo
+    var speciesMeta = i18n.plural('fishing.detail.species', species.variantCount, { n: i18n.n(species.variantCount) });
+    var header = null;
+    var notice = null;
+    if (mobile) {
+      header = ui.el('div', { className: 'fsh-detail-head' }, [
+        ui.el('span', { className: 'fsh-detail-tile' }, ui.spriteImage(species.icon, '', 40)),
+        ui.el('div', { className: 'fsh-detail-head-copy' }, [
+          ui.el('h1', { className: 'fsh-detail-name' }, species.name),
+          ui.el('p', { className: 'fsh-detail-sub' }, [
+            speciesMeta,
+            ' · ',
+            itemInfo
+          ])
         ])
-      ]),
-      mobile ? null : close
-    ]);
-    var notice = view.status === 'none'
-      ? ui.el('p', { className: 'fsh-detail-notice' }, t('fishing.detail.notCatchable'))
-      : null;
+      ]);
+      if (view.status === 'none') {
+        notice = ui.el('p', { className: 'fsh-detail-notice' }, t('fishing.detail.notCatchable'));
+      }
+    } else if (refs.paneBarCopy) {
+      refs.paneBarCopy.replaceChildren(
+        ui.el('p', { className: 'fsh-pane-eyebrow' }, t('fishing.detail.eyebrow')),
+        ui.el('h2', { id: 'fish-pane-title', tabindex: '-1', className: 'fsh-pane-title' }, species.name),
+        view.status === 'none'
+          ? ui.el('p', { className: 'fsh-pane-sub is-muted' }, t('fishing.detail.notCatchable'))
+          : ui.el('p', { className: 'fsh-pane-sub' }, [speciesMeta, ' · ', itemInfo])
+      );
+    }
     var tiles = ui.el('div', { className: 'fsh-variant-tiles', style: '--variant-count:' + species.variantCount }, species.variantKeys.map(function (key) {
       var rateValue = view.rates ? view.rates[key] : null;
       var keyLocked = variantLocked(species, key, rateValue);
@@ -977,16 +1108,14 @@
           drawDetail();
         }, { className: 'text-button fsh-more-places' }) : null)
     ]);
-    var panel = ui.el('div', { className: 'fsh-detail-card' }, [
-      header,
-      notice,
-      tiles,
-      caption,
-      variantRow,
-      requirementNode,
-      where
-    ]);
-    host.replaceChildren(panel);
+    var content = [tiles, caption, variantRow, requirementNode, where];
+    if (mobile) {
+      host.replaceChildren(ui.el('div', { className: 'fsh-detail-card' }, [header, notice].concat(content)));
+    } else {
+      host.replaceChildren(ui.el('div', {
+        className: 'fsh-pane-content' + (paneRenderState.switching ? ' is-swapping' : '')
+      }, content));
+    }
   }
 
   function selectVariant(variantKey) {
@@ -997,7 +1126,7 @@
     try { root.history.replaceState(null, '', hash); } catch (_) { root.location.hash = hash; }
     if (GUIDE.app && typeof GUIDE.app.renderRoute === 'function') GUIDE.app.renderRoute();
     var revealFocus = function () {
-      var selectedTile = root.document && root.document.querySelector('.fsh-detail .fsh-variant-tile.is-selected, .fsh-detail-page .fsh-variant-tile.is-selected');
+      var selectedTile = root.document && root.document.querySelector('.fsh-pane .fsh-variant-tile.is-selected, .fsh-detail-page .fsh-variant-tile.is-selected');
       if (selectedTile) selectedTile.focus({ preventScroll: true });
     };
     if (root.requestAnimationFrame) root.requestAnimationFrame(revealFocus); else root.setTimeout(revealFocus, 0);
@@ -1005,7 +1134,19 @@
 
   function closeDetail() {
     if (root.location.hash === '#/fishing') return;
-    root.location.hash = '#/fishing';
+    if (paneClosing) return;
+    paneReturnFocusId = state.selectedSpeciesId;
+    var finish = function () {
+      paneClosing = false;
+      if (root.location.hash.indexOf('#/fishing/') === 0) root.location.hash = '#/fishing';
+    };
+    if (isMobile() || reducedMotion() || !refs.paneHost) {
+      finish();
+      return;
+    }
+    paneClosing = true;
+    refs.paneHost.classList.add('is-closing');
+    root.setTimeout(finish, 160);
   }
 
   function setPlace(value) {
@@ -1188,11 +1329,19 @@
   }
 
   function desktopPage() {
+    refs.resultsHeaderHost = ui.el('div', { className: 'fsh-results-header' });
     refs.resultsRoot = ui.el('div', { className: 'fsh-results' });
+    refs.liveRegion = ui.el('p', {
+      className: 'visually-hidden',
+      role: 'status',
+      'aria-live': 'polite'
+    });
     var page = ui.el('div', { className: 'page fsh-page fsh-desktop' }, [
       titleBlock(),
       desktopFilterPanel(),
-      refs.resultsRoot
+      refs.resultsHeaderHost,
+      refs.resultsRoot,
+      refs.liveRegion
     ]);
     drawResults();
     return page;
@@ -1249,7 +1398,11 @@
     refs = {
       searchInputs: [],
       resultsRoot: null,
-      detailHost: null,
+      resultsHeaderHost: null,
+      paneHost: null,
+      paneBarCopy: null,
+      paneBodyHost: null,
+      liveRegion: null,
       mobileDetailHost: null,
       gearPanelHost: null,
       gearBarHost: null,

@@ -1366,7 +1366,7 @@ a.cd-list-card:hover { border-color: var(--accent); }
 }
 
 /* ---------------------------------------------------------------- Fishing */
-.fsh-page { padding: 50px 0 90px; }
+.fsh-page { --page-pad: 80px; --pane-w: 460px; padding: 50px 0 90px; }
 .fsh-title-block { display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; margin: 0 80px; }
 .fsh-eyebrow { margin: 0 0 22px; color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }
 .fsh-title { margin: 0; font-size: 76px; font-weight: 500; letter-spacing: -.045em; line-height: .95; }
@@ -1393,7 +1393,12 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .fsh-place-field .ui-combo, .fsh-place-field .ui-combo-trigger { width: 100%; }
 
 /* Results */
-.fsh-results { margin: 40px 80px 0; }
+.fsh-results-header { margin: 40px var(--page-pad) 0; }
+.fsh-results { display: grid; grid-template-columns: minmax(0, 1fr); margin: 0 var(--page-pad); }
+.fsh-results.has-pane {
+  grid-template-columns: minmax(0, 1fr) calc(var(--pane-w) + var(--page-pad));
+  margin-right: 0;
+}
 .fsh-results-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; margin-bottom: 22px; }
 .fsh-results-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px; margin: 0; font-size: 26px; font-weight: 500; letter-spacing: -.035em; }
 .fsh-results-count { color: var(--muted); font-size: 14px; font-weight: 400; letter-spacing: 0; }
@@ -1401,16 +1406,16 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .fsh-sort-label { color: var(--muted); font-size: 10.5px; letter-spacing: .12em; text-transform: uppercase; }
 .fsh-sort .segmented-option { min-height: 34px; padding: 7px 14px; font-size: 12.5px; }
 .fsh-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
-.fsh-layout.has-detail { display: grid; grid-template-columns: minmax(0, 1fr) 460px; align-items: start; gap: 24px; }
-.fsh-layout.has-detail .fsh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.fsh-results-col { min-width: 0; }
+.fsh-results.has-pane .fsh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; padding-right: 36px; }
 
 /* Species cards */
-.fsh-card { display: grid; min-width: 0; align-content: start; gap: 14px; border: 1px solid var(--border); border-radius: 24px; background: var(--surface); color: var(--text); padding: 22px; text-decoration: none; transition: border-color .15s ease, background .15s ease; }
+.fsh-card { display: grid; min-width: 0; align-content: start; gap: 14px; border: 1px solid var(--border); border-radius: 24px; background: var(--surface); color: var(--text); padding: 22px; text-decoration: none; transition: border-color .15s ease, background .15s ease, box-shadow .15s ease; }
 .fsh-card:hover { border-color: var(--accent); text-decoration: none; }
 .fsh-card.is-catchable { border-color: var(--accent); }
-.fsh-card.is-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--soft); }
+.fsh-card.is-selected { border-color: var(--accent); background: var(--surface); box-shadow: 0 0 0 3px var(--soft); }
 .fsh-card-head { display: grid; min-width: 0; grid-template-columns: 50px minmax(0, 1fr) auto; align-items: center; gap: 12px; }
+.fsh-card-badges { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.fsh-viewing { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--accent); border-radius: 999px; color: var(--accent); padding: 4px 9px; font-size: 11.5px; font-weight: 600; line-height: 1.5; white-space: nowrap; }
 .fsh-card-tile { display: grid; width: 50px; height: 50px; place-items: center; overflow: hidden; border-radius: 14px; background: var(--tile); }
 .fsh-card-tile img { width: 38px; height: 38px; object-fit: contain; image-rendering: pixelated; }
 .fsh-card-copy { display: grid; min-width: 0; gap: 3px; }
@@ -1462,9 +1467,68 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .fsh-empty-title { margin: 0; font-size: 18px; font-weight: 500; color: var(--text); }
 .fsh-clear { margin-top: 6px; }
 
-/* Detail panel */
-.fsh-detail { position: sticky; top: 24px; width: 100%; max-height: calc(100vh - 48px); overflow: auto; border: 1px solid var(--border); border-radius: 22px; background: var(--bg); box-shadow: var(--shadow); padding: 28px; scrollbar-width: thin; }
+/* Detail pane */
+.fsh-pane {
+  position: sticky;
+  top: 0;
+  display: flex;
+  width: 100%;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  flex-direction: column;
+  align-self: start;
+  overflow: hidden;
+  border-left: 1px solid var(--border);
+  border-radius: 0;
+  background: var(--soft);
+  box-shadow: none;
+}
+.fsh-pane-bar {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--soft);
+  padding: 22px max(20px, calc(var(--page-pad) - 52px)) 18px 32px;
+}
+.fsh-pane-bar-copy { min-width: 0; }
+.fsh-pane-eyebrow { margin: 0; color: var(--accent); font-size: 11px; font-weight: 500; letter-spacing: .16em; text-transform: uppercase; }
+.fsh-pane-title { margin: 8px 0 0; font-size: 30px; font-weight: 500; letter-spacing: -.04em; line-height: 1.1; }
+.fsh-pane-title:focus { outline: 3px solid var(--focus); outline-offset: 4px; }
+.fsh-pane-sub { margin: 6px 0 0; color: var(--muted); font-size: 13px; line-height: 1.45; }
+.fsh-pane-sub.is-muted { color: var(--muted); }
+.fsh-pane .fsh-iteminfo { color: var(--accent-strong); text-decoration: underline; }
+.fsh-pane-close { display: grid; width: 38px; height: 38px; min-width: 38px; flex: 0 0 auto; place-items: center; border: 1px solid var(--border); border-radius: 50%; background: var(--bg); color: var(--text); cursor: pointer; }
+.fsh-pane-close:hover { border-color: var(--accent); }
+.fsh-pane-close:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.fsh-pane-body { flex: 1; min-height: 0; overflow: auto; padding: 26px var(--page-pad) 30px 32px; overscroll-behavior: contain; scrollbar-width: thin; }
+.fsh-pane-content { display: grid; gap: 20px; }
 .fsh-detail-card { display: grid; gap: 20px; }
+
+@keyframes fshPaneIn {
+  from { opacity: 0; transform: translateX(32px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fshPaneOut {
+  from { opacity: 1; transform: none; }
+  to { opacity: 0; transform: translateX(32px); }
+}
+@keyframes fshBodySwap {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes fshCardPulse {
+  from { box-shadow: 0 0 0 3px var(--soft), 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent); }
+  to { box-shadow: 0 0 0 3px var(--soft), 0 0 0 14px transparent; }
+}
+.fsh-pane.is-opening { animation: fshPaneIn 220ms cubic-bezier(.2, .7, .2, 1) both; }
+.fsh-pane.is-closing { animation: fshPaneOut 160ms cubic-bezier(.2, .7, .2, 1) both; }
+.fsh-card.is-selected.just-selected { animation: fshCardPulse .6s ease-out 1; }
+.fsh-pane-bar-copy.is-swapping,
+.fsh-pane-content.is-swapping { animation: fshBodySwap 120ms ease-out both; }
 .fsh-detail-head { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; align-items: start; gap: 14px; }
 .fsh-detail-tile { display: grid; width: 64px; height: 64px; place-items: center; overflow: hidden; border-radius: 18px; background: var(--tile); }
 .fsh-detail-tile img { width: 44px; height: 44px; object-fit: contain; image-rendering: pixelated; }
@@ -1473,7 +1537,6 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .fsh-detail-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 6px 0 0; color: var(--muted); font-size: 12.5px; }
 .fsh-iteminfo { color: var(--accent-strong); font-size: 12.5px; text-decoration: none; }
 .fsh-iteminfo:hover { text-decoration: underline; }
-.fsh-detail-close { width: 36px; min-width: 36px; min-height: 36px; border-radius: 50%; background: transparent; }
 .fsh-detail-notice { margin: 0; border: 1px solid var(--border); border-radius: 14px; background: var(--tile); color: var(--muted); padding: 10px 14px; font-size: 12.5px; }
 .fsh-variant-tiles { display: grid; grid-template-columns: repeat(var(--variant-count, 4), minmax(0, 1fr)); gap: 8px; }
 .fsh-variant-tile { display: grid; min-width: 0; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 3px 6px; border: 1px solid var(--border); border-radius: 14px; background: transparent; color: var(--text); padding: 10px; text-align: left; cursor: pointer; }
@@ -1713,16 +1776,22 @@ a.cd-list-card:hover { border-color: var(--accent); }
   .fsh-stats { gap: 24px; }
 }
 
+@media (max-width: 1279px) {
+  .fsh-page { --pane-w: 420px; }
+  .fsh-results.has-pane .fsh-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
 @media (min-width: 900px) and (max-width: 1199px) {
   .fsh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 @media (max-width: 1199px) {
+  .fsh-page { --page-pad: 40px; }
   .fsh-title-block { margin: 0 40px; gap: 28px; }
   .fsh-title { font-size: 64px; }
   .fsh-stats { gap: 32px; }
   .fsh-filter-panel { margin: 44px 40px 0; padding: 30px; gap: 40px; }
-  .fsh-results { margin: 36px 40px 0; }
+  .fsh-results-header { margin-top: 36px; }
 }
 
 @media (max-width: 1100px) {
@@ -1741,6 +1810,11 @@ a.cd-list-card:hover { border-color: var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   .fsh-card, .ui-combo-trigger > svg, .segmented-option { transition: none; }
   .sheet-panel { animation: none; }
+  .fsh-pane.is-opening,
+  .fsh-pane.is-closing,
+  .fsh-card.is-selected.just-selected,
+  .fsh-pane-bar-copy.is-swapping,
+  .fsh-pane-content.is-swapping { animation: none !important; }
 }
 
 /* Fishing refinements */
@@ -1762,17 +1836,9 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .fsh-gear-apply { border-color: var(--accent); background: var(--accent); color: var(--accent-ink); font-weight: 500; }
 .fsh-gear-apply:hover { border-color: var(--accent-strong); background: var(--accent-strong); }
 
-/* Detail panel: cards stay readable when the results column is narrow */
-.fsh-layout.has-detail .fsh-results-col { container-type: inline-size; }
-.fsh-layout.has-detail .fsh-grid { grid-template-columns: 1fr; }
-@container (min-width: 660px) {
-  .fsh-layout.has-detail .fsh-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-}
-
 /* Focus visibility and contrast fixes */
 .ui-combo-search-pill:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--soft); }
 :root[data-theme="light"] .fsh-color-text-apocryphal { color: var(--warning); }
-.fsh-detail-close { width: 44px; min-width: 44px; min-height: 44px; }
 @media (max-width: 899px) {
   .fsh-filter-sheet-panel .sheet-close,
   .fsh-gear-sheet-panel .sheet-close,
