@@ -108,7 +108,7 @@
     "fishing.detail.itemInfo": "Item info",
     "fishing.detail.morePlaces": "+{n} more places",
     "fishing.detail.notCatchable": "Not catchable with these filters",
-    "fishing.detail.peak": "Peak chance",
+    "fishing.detail.peak": "Peak chance at each place",
     "fishing.detail.showing": "Showing details for {name}",
     "fishing.detail.species.one": "Species · {n} variant",
     "fishing.detail.species.other": "Species · {n} variants",

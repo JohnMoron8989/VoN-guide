@@ -1055,19 +1055,22 @@
     if (!hasRodRequirement && !hasBaitRequirement) {
       requirementNode = ui.el('div', { className: 'fsh-req is-none' }, [
         ui.el('span', { className: 'fsh-req-icon' }, ui.icon('check', 15)),
-        ui.el('span', {}, t('fishing.req.none'))
+        ui.el('span', { className: 'fsh-req-text' }, t('fishing.req.none'))
       ]);
     } else if (requirement.met) {
       var requiredItem = hasRodRequirement ? Math.min.apply(Math, requirement.rodValues) : Math.min.apply(Math, requirement.baitValues);
       var ownedItem = hasRodRequirement ? state.rodId : state.baitId;
       requirementNode = ui.el('div', { className: 'fsh-req is-met' }, [
         ui.el('span', { className: 'fsh-req-icon' }, ui.icon('check', 15)),
-        ui.el('span', {}, t('fishing.req.needs', { item: itemName(requiredItem) }) + ' · ' + t('fishing.req.met', { item: itemName(ownedItem) }))
+        ui.el('span', { className: 'fsh-req-text' }, [
+          t('fishing.req.needs', { item: itemName(requiredItem) }) + ' · ',
+          ui.el('span', { className: 'fsh-req-met' }, t('fishing.req.met', { item: itemName(ownedItem) }))
+        ])
       ]);
     } else {
       requirementNode = ui.el('div', { className: 'fsh-req is-unmet' }, [
         ui.el('span', { className: 'fsh-req-icon' }, ui.icon('lock', 15)),
-        ui.el('span', {}, t('fishing.req.needs', { item: itemName(requirement.needs) }) + ' · ' + t('fishing.req.unmet')),
+        ui.el('span', { className: 'fsh-req-text' }, t('fishing.req.needs', { item: itemName(requirement.needs) }) + ' · ' + t('fishing.req.unmet')),
         ui.button(t('fishing.gear.change'), openGearSheet, { className: 'text-button fsh-req-change' })
       ]);
     }

@@ -108,7 +108,7 @@
     "fishing.detail.itemInfo": "Info item",
     "fishing.detail.morePlaces": "+{n} tempat lagi",
     "fishing.detail.notCatchable": "Tidak bisa ditangkap dengan filter ini",
-    "fishing.detail.peak": "Peluang puncak",
+    "fishing.detail.peak": "Peluang puncak di tiap tempat",
     "fishing.detail.showing": "Menampilkan detail untuk {name}",
     "fishing.detail.species.one": "Spesies · {n} varian",
     "fishing.detail.species.other": "Spesies · {n} varian",
