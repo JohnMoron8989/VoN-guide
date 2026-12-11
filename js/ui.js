@@ -380,8 +380,405 @@
     return wrapper;
   }
 
+  function multiCombobox(config) {
+    config = config || {};
+    var uid = 'combo-' + (++comboId);
+    var options = (config.options || []).slice();
+    var optionMap = new Map();
+    options.forEach(function (option) { optionMap.set(Number(option.value), option); });
+    var selected = new Set();
+    function readValues(value, reset) {
+      if (reset) selected.clear();
+      var list = value instanceof Set ? Array.from(value) : (value || []);
+      list.forEach(function (entry) { selected.add(Number(entry)); });
+    }
+    readValues(config.value);
+    var mobile = config.mobile === undefined
+      ? !!(root.matchMedia && root.matchMedia('(max-width: 899px)').matches)
+      : !!config.mobile;
+    var wrapper = el('div', { className: 'ui-combo ui-combo-multi' + (config.className ? ' ' + config.className : '') });
+    var chips = el('div', { className: 'ui-combo-chips' });
+    var addLabel = config.addLabel || t('recipes.addIngredient');
+    var addButton = el('button', {
+      type: 'button', className: 'ui-combo-add', 'aria-haspopup': 'listbox',
+      'aria-expanded': 'false', 'aria-controls': 'combo-list-' + uid, 'aria-label': addLabel,
+      'data-focus': config.focusKey || null
+    }, [
+      el('span', { className: 'ui-combo-add-plus', 'aria-hidden': 'true' }, '+'),
+      el('span', {}, addLabel)
+    ]);
+    var live = el('span', { className: 'visually-hidden', 'aria-live': 'polite' });
+    wrapper.appendChild(chips);
+    wrapper.appendChild(live);
+
+    var popover = null;
+    var listHost = null;
+    var search = null;
+    var sheetHandle = null;
+    var sheetPanel = null;
+    var sheetSearch = null;
+    var sheetListHost = null;
+    var outsideHandler = null;
+    var query = '';
+    var filtered = [];
+    var rowOptions = [];
+    var activeIndex = 0;
+    var changedSinceOpen = false;
+
+    function values() { return Array.from(selected); }
+
+    function optionLabel(option) { return option ? String(option.label || '') : ''; }
+    function optionMeta(option) {
+      if (typeof config.meta === 'function') return config.meta(option) || '';
+      return option && option.meta ? String(option.meta) : '';
+    }
+    function showLabel(count) {
+      if (typeof config.showLabel === 'function') return config.showLabel(count);
+      if (typeof config.showLabel === 'string') return config.showLabel.replace('{n}', i18n.n(count));
+      return String(count);
+    }
+    function clearLabel() { return config.clearLabel || t('common.none'); }
+    function removeLabel(name) {
+      return typeof config.removeLabel === 'function' ? config.removeLabel(name) : name;
+    }
+    function countMatches() {
+      return typeof config.count === 'function' ? Number(config.count(values())) || 0 : selected.size;
+    }
+    function updateCounts() {
+      var label = showLabel(countMatches());
+      [popover, sheetPanel].forEach(function (scope) {
+        if (!scope) return;
+        scope.querySelectorAll('[data-combo-count], [data-combo-live]').forEach(function (node) { node.textContent = label; });
+      });
+      live.textContent = label;
+    }
+    function highlighted(text, value) {
+      var label = String(text);
+      var needle = String(value || '').toLocaleLowerCase();
+      if (!needle) return [document.createTextNode(label)];
+      var index = label.toLocaleLowerCase().indexOf(needle);
+      if (index === -1) return [document.createTextNode(label)];
+      return [
+        document.createTextNode(label.slice(0, index)),
+        el('mark', {}, label.slice(index, index + needle.length)),
+        document.createTextNode(label.slice(index + needle.length))
+      ];
+    }
+    function renderChips() {
+      chips.replaceChildren();
+      options.forEach(function (option) {
+        if (!selected.has(Number(option.value))) return;
+        var label = optionLabel(option);
+        chips.appendChild(el('span', { className: 'ui-combo-chip' }, [
+          el('span', {}, label),
+          el('button', {
+            type: 'button', className: 'ui-combo-chip-x', 'aria-label': removeLabel(label),
+            onClick: function (event) {
+              event.stopPropagation();
+              selected.delete(Number(option.value));
+              changedSinceOpen = false;
+              renderChips();
+              updateCounts();
+              if (typeof config.onChange === 'function') config.onChange(values());
+            }
+          }, icon('x', 12))
+        ]));
+      });
+      chips.appendChild(addButton);
+      addButton.classList.toggle('has-selection', selected.size > 0);
+    }
+    function filterOptions(value) {
+      var normalized = util.normalizeSearch(value || '');
+      if (!normalized) return options.slice();
+      return options.filter(function (option) {
+        return util.normalizeSearch(optionLabel(option)).indexOf(normalized) !== -1;
+      });
+    }
+    function rowNode(option, index) {
+      var checked = selected.has(Number(option.value));
+      var row = el('button', {
+        type: 'button',
+        className: 'ui-combo-option is-multi' + (checked ? ' is-selected' : '') + (index === activeIndex ? ' is-active' : ''),
+        role: 'option', 'aria-selected': String(checked), id: 'combo-opt-' + uid + '-' + index,
+        onClick: function () {
+          toggle(option);
+          if (search) search.focus();
+        }
+      }, [
+        el('span', { className: 'ui-combo-check', 'aria-hidden': 'true' }, checked ? icon('check', 12) : null),
+        el('span', { className: 'ui-combo-option-tile', 'aria-hidden': 'true' },
+          option.item ? spriteImage(option.item.icon, '', 20) : null),
+        el('span', { className: 'ui-combo-option-label' }, highlighted(optionLabel(option), query)),
+        el('span', { className: 'ui-combo-option-meta' }, optionMeta(option))
+      ]);
+      row.addEventListener('mousemove', function () {
+        if (activeIndex === index) return;
+        activeIndex = index;
+        updateActive();
+      });
+      return row;
+    }
+    function sectionLabel(text) {
+      return el('div', { className: 'ui-combo-section' }, text);
+    }
+    function emptyNode(value) {
+      var title = typeof config.emptyTitle === 'function' ? config.emptyTitle(value) : (config.emptyTitle || t('recipes.ingredientNone', { query: value }));
+      return el('div', { className: 'ui-combo-empty' }, [
+        icon('moon', 28),
+        el('strong', {}, title),
+        config.emptyHint ? el('p', {}, config.emptyHint) : null
+      ]);
+    }
+    function buildList(value) {
+      query = value || '';
+      filtered = filterOptions(query);
+      rowOptions = [];
+      activeIndex = 0;
+      var list = el('div', {
+        className: 'ui-combo-list is-multi', role: 'listbox', id: 'combo-list-' + uid,
+        'aria-label': config.label || '', 'aria-multiselectable': 'true'
+      });
+      var groups = [];
+      if (!filtered.length) {
+        list.appendChild(emptyNode(query));
+      } else if (query) {
+        groups.push({ label: i18n.plural('recipes.nResults', filtered.length, { n: i18n.n(filtered.length) }), options: filtered });
+      } else {
+        var selectedOptions = options.filter(function (option) { return selected.has(Number(option.value)); });
+        var rest = options.filter(function (option) { return !selected.has(Number(option.value)); });
+        if (selectedOptions.length) {
+          groups.push({ label: t('recipes.selectedN', { n: i18n.n(selectedOptions.length) }), options: selectedOptions });
+        }
+        groups.push({ label: t('recipes.mostUsed', { n: i18n.n(options.length) }), options: rest });
+      }
+      groups.forEach(function (group) {
+        list.appendChild(sectionLabel(group.label));
+        group.options.forEach(function (option) {
+          rowOptions.push(option);
+          list.appendChild(rowNode(option, rowOptions.length - 1));
+        });
+      });
+      if (search) search.setAttribute('aria-activedescendant', rowOptions.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      if (sheetSearch) sheetSearch.setAttribute('aria-activedescendant', rowOptions.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      return list;
+    }
+    function updateActive() {
+      var list = listHost || sheetListHost;
+      if (!list) return;
+      Array.from(list.querySelectorAll('.ui-combo-option')).forEach(function (row, index) {
+        row.classList.toggle('is-active', index === activeIndex);
+        if (index === activeIndex) row.scrollIntoView({ block: 'nearest' });
+      });
+      var input = sheetSearch || search;
+      if (input) input.setAttribute('aria-activedescendant', rowOptions.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+    }
+    function moveActive(step) {
+      if (!rowOptions.length) return;
+      activeIndex = (activeIndex + step + rowOptions.length) % rowOptions.length;
+      updateActive();
+    }
+    function toggle(option) {
+      if (!option) return;
+      var id = Number(option.value);
+      if (selected.has(id)) selected.delete(id); else selected.add(id);
+      changedSinceOpen = true;
+      renderChips();
+      var value = sheetSearch ? sheetSearch.value : (search ? search.value : '');
+      if (listHost) {
+        listHost.replaceChildren(buildList(value));
+        updateActive();
+      }
+      if (sheetListHost) {
+        sheetListHost.replaceChildren(buildList(value));
+        updateActive();
+      }
+      updateCounts();
+    }
+    function toggleActive() {
+      if (!rowOptions.length) return;
+      toggle(rowOptions[activeIndex] || rowOptions[0]);
+    }
+    function handleKey(event) {
+      if (event.key === 'ArrowDown') { event.preventDefault(); moveActive(1); return; }
+      if (event.key === 'ArrowUp') { event.preventDefault(); moveActive(-1); return; }
+      if (event.key === 'Home') { event.preventDefault(); activeIndex = 0; updateActive(); return; }
+      if (event.key === 'End') { event.preventDefault(); activeIndex = Math.max(0, rowOptions.length - 1); updateActive(); return; }
+      if (event.key === ' ') {
+        var input = event.currentTarget;
+        if (!String(input && input.value || '').trim()) { event.preventDefault(); toggleActive(); }
+        return;
+      }
+      if (event.key === 'Enter') { event.preventDefault(); toggleActive(); return; }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        if (sheetHandle) sheetHandle.close();
+        else closePopover(true);
+      }
+    }
+    function clearSelection() {
+      if (!selected.size) return;
+      selected.clear();
+      changedSinceOpen = true;
+      renderChips();
+      if (listHost) listHost.replaceChildren(buildList(search ? search.value : ''));
+      if (sheetListHost) sheetListHost.replaceChildren(buildList(sheetSearch ? sheetSearch.value : ''));
+      updateCounts();
+      if (search) search.focus();
+      if (sheetSearch) sheetSearch.focus();
+    }
+    function footer() {
+      var clear = el('button', {
+        type: 'button', className: 'ui-combo-clear', onClick: clearSelection
+      }, clearLabel());
+      var show = el('button', {
+        type: 'button', className: 'ui-combo-show', 'data-combo-count': '',
+        onClick: function () { applyAndClose(); }
+      }, showLabel(countMatches()));
+      var liveCount = el('span', { className: 'visually-hidden', 'aria-live': 'polite', 'data-combo-live': '' }, showLabel(countMatches()));
+      return el('div', { className: 'ui-combo-multi-footer' }, [clear, show, liveCount]);
+    }
+    function closePopover(focusTrigger) {
+      if (!popover) return;
+      var shouldApply = changedSinceOpen;
+      changedSinceOpen = false;
+      popover.remove();
+      popover = null;
+      listHost = null;
+      search = null;
+      wrapper.classList.remove('is-open');
+      addButton.setAttribute('aria-expanded', 'false');
+      if (outsideHandler) document.removeEventListener('pointerdown', outsideHandler, true);
+      outsideHandler = null;
+      if (activeComboClose === closePopover) activeComboClose = null;
+      if (shouldApply && typeof config.onChange === 'function') config.onChange(values());
+      else if (focusTrigger) addButton.focus();
+    }
+    function applyAndClose() {
+      if (sheetHandle) {
+        var handle = sheetHandle;
+        var shouldApply = changedSinceOpen;
+        changedSinceOpen = false;
+        if (shouldApply && typeof config.onChange === 'function') config.onChange(values());
+        if (handle) handle.close();
+        return;
+      }
+      closePopover(false);
+    }
+    function openPopover() {
+      if (popover) return;
+      if (activeComboClose) activeComboClose();
+      if (mobile) { openMobileSheet(); return; }
+      wrapper.classList.add('is-open');
+      addButton.setAttribute('aria-expanded', 'true');
+      search = el('input', {
+        type: 'search', className: 'ui-combo-search', role: 'combobox', 'aria-autocomplete': 'list',
+        placeholder: config.searchPlaceholder || t('common.search'),
+        'aria-label': config.searchLabel || config.label || t('common.search'),
+        'aria-controls': 'combo-list-' + uid, 'aria-expanded': 'true', 'aria-activedescendant': ''
+      });
+      listHost = el('div', { className: 'ui-combo-list-host' });
+      search.addEventListener('input', function () {
+        listHost.replaceChildren(buildList(search.value));
+        search.setAttribute('aria-activedescendant', rowOptions.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      });
+      search.addEventListener('keydown', handleKey);
+      var footerNode = footer();
+      popover = el('div', { className: 'ui-combo-popover is-multi' }, [
+        el('label', { className: 'ui-combo-search-pill' }, [icon('search', 16), search]),
+        listHost,
+        footerNode
+      ]);
+      listHost.replaceChildren(buildList(''));
+      wrapper.appendChild(popover);
+      activeComboClose = function () { closePopover(false); };
+      outsideHandler = function (event) {
+        if (!wrapper.isConnected) { closePopover(false); return; }
+        if (!wrapper.contains(event.target)) closePopover(false);
+      };
+      document.addEventListener('pointerdown', outsideHandler, true);
+      search.focus();
+      updateCounts();
+    }
+    function openMobileSheet() {
+      if (sheetHandle) return;
+      wrapper.classList.add('is-open');
+      addButton.setAttribute('aria-expanded', 'true');
+      sheetSearch = el('input', {
+        type: 'search', className: 'ui-combo-search', role: 'combobox', 'aria-autocomplete': 'list',
+        placeholder: config.searchPlaceholder || t('common.search'),
+        'aria-label': config.searchLabel || config.label || t('common.search'),
+        'aria-controls': 'combo-list-' + uid, 'aria-expanded': 'true', 'aria-activedescendant': ''
+      });
+      sheetListHost = el('div', { className: 'ui-combo-sheet-list' });
+      sheetSearch.addEventListener('input', function () {
+        sheetListHost.replaceChildren(buildList(sheetSearch.value));
+        sheetSearch.setAttribute('aria-activedescendant', rowOptions.length ? 'combo-opt-' + uid + '-' + activeIndex : '');
+      });
+      sheetSearch.addEventListener('keydown', handleKey);
+      var body = el('div', { className: 'ui-combo-sheet' }, [
+        el('label', { className: 'ui-combo-search-pill' }, [icon('search', 16), sheetSearch]),
+        sheetListHost,
+        footer()
+      ]);
+      sheetListHost.replaceChildren(buildList(''));
+      sheetHandle = sheet({
+        title: config.sheetTitle || config.label || t('recipes.iHave'),
+        content: body,
+        panelClass: 'ui-combo-sheet-panel is-multi',
+        stack: true,
+        back: true,
+        backLabel: config.backLabel || t('common.back'),
+        initialFocus: '.ui-combo-search',
+        onClose: function () {
+          var shouldApply = changedSinceOpen;
+          changedSinceOpen = false;
+          sheetHandle = null;
+          sheetPanel = null;
+          sheetSearch = null;
+          sheetListHost = null;
+          wrapper.classList.remove('is-open');
+          addButton.setAttribute('aria-expanded', 'false');
+          if (shouldApply && typeof config.onChange === 'function') config.onChange(values());
+        }
+      });
+      sheetPanel = sheetHandle.panel;
+      updateCounts();
+    }
+    addButton.addEventListener('click', function () {
+      if (sheetHandle) return;
+      if (popover) closePopover(true);
+      else openPopover();
+    });
+    addButton.addEventListener('keydown', function (event) {
+      if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        if (!popover && !sheetHandle) openPopover();
+      } else if (event.key === 'Escape') {
+        closePopover(false);
+      }
+    });
+    renderChips();
+    updateCounts();
+    wrapper.getValues = function () { return values(); };
+    wrapper.setValues = function (next) {
+      readValues(next, true);
+      renderChips();
+      if (listHost) listHost.replaceChildren(buildList(search ? search.value : ''));
+      if (sheetListHost) sheetListHost.replaceChildren(buildList(sheetSearch ? sheetSearch.value : ''));
+      updateCounts();
+    };
+    wrapper.open = function () {
+      if (mobile) openMobileSheet(); else openPopover();
+    };
+    wrapper.close = function () {
+      if (sheetHandle) sheetHandle.close(); else closePopover(false);
+    };
+    return wrapper;
+  }
+
   function combobox(config) {
     config = config || {};
+    if (config.multiple) return multiCombobox(config);
     var uid = 'combo-' + (++comboId);
     var wrapper = el('div', { className: 'ui-combo' + (config.className ? ' ' + config.className : '') });
     var options = (config.options || []).slice();
@@ -965,15 +1362,23 @@
     var closeButton = button(t('common.close'), function () { removeSheet(entry, true); }, { className: 'sheet-close icon-button' });
     closeButton.replaceChildren(icon('x', 20));
     closeButton.setAttribute('aria-label', t('common.close'));
+    var backButton = null;
+    if (config.back) {
+      backButton = button(t('common.back'), function () { removeSheet(entry, true); }, { className: 'sheet-back icon-button' });
+      backButton.replaceChildren(icon('chev', 20));
+      backButton.setAttribute('aria-label', config.backLabel || t('common.back'));
+    }
     var grab = el('div', { className: 'sheet-grab', 'aria-hidden': 'true' }, el('span', {}));
-    var headerChildren = [heading(2, title, 'sheet-title')];
+    var headerChildren = [];
+    if (backButton) headerChildren.push(backButton);
+    headerChildren.push(heading(2, title, 'sheet-title'));
     if (config.action) headerChildren.push(config.action);
-    headerChildren.push(closeButton);
+    if (!backButton) headerChildren.push(closeButton);
     var panel = el('div', {
       className: 'sheet-panel' + (config.panelClass ? ' ' + config.panelClass : ''), role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId, tabindex: '-1'
     }, [
       grab,
-      el('div', { className: 'sheet-header' }, headerChildren),
+      el('div', { className: 'sheet-header' + (backButton ? ' has-back' : '') }, headerChildren),
       el('div', { className: 'sheet-body' }, config.content || null)
     ]);
     panel.querySelector('.sheet-title').id = titleId;
