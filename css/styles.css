@@ -1244,6 +1244,19 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .idlg-ingredients { display: grid; gap: 6px; }
 .idlg-ingredient { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .idlg-ingredient .item-chip { max-width: 100%; }
+.idlg-ingredient-group { display: grid; width: 100%; gap: 6px; }
+.idlg-group-toggle { display: flex; width: 100%; min-height: 46px; align-items: center; gap: 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface-2); color: var(--text); padding: 6px 10px; text-align: left; cursor: pointer; }
+.idlg-group-toggle:hover { border-color: var(--accent); }
+.idlg-group-icon { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border: 1px solid var(--border); border-radius: 9px; background: var(--tile); }
+.idlg-group-icon img { width: 26px; height: 26px; image-rendering: pixelated; }
+.idlg-group-copy { display: grid; min-width: 0; flex: 1 1 auto; gap: 1px; }
+.idlg-group-label { overflow: hidden; font-size: 13px; font-weight: 500; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.idlg-group-sub { color: var(--muted); font-size: 11px; line-height: 1.3; }
+.idlg-group-toggle .badge { flex: 0 0 auto; }
+.idlg-group-chev { display: inline-flex; flex: 0 0 auto; color: var(--muted); transition: transform .16s ease; }
+.idlg-group-chev.is-open { transform: rotate(180deg); }
+.idlg-group-options { padding: 0 0 2px 51px; }
+.idlg-group-options[hidden] { display: none; }
 .idlg-made-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
 .idlg-learn { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
 .idlg-learn svg { flex: 0 0 auto; color: var(--accent); }
@@ -1823,7 +1836,7 @@ a.cd-list-card:hover { border-color: var(--accent); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fsh-card, .ui-combo-trigger > svg, .segmented-option, .rd-chev, .rd-mobile-sticky { transition: none; }
+  .fsh-card, .ui-combo-trigger > svg, .segmented-option, .rd-chev, .idlg-group-chev, .rd-mobile-sticky { transition: none; }
   .sheet-panel { animation: none; }
   .fsh-pane.is-opening,
   .fsh-pane.is-closing,

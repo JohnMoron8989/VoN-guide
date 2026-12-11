@@ -359,7 +359,6 @@
     "recipes.anyFruit": "Buah apa saja",
     "recipes.anyMeat": "Daging apa saja",
     "recipes.anyMilk": "Susu apa saja",
-    "recipes.anyOf": "Salah satu dari",
     "recipes.anyOfN": "Salah satu dari {n} bahan",
     "recipes.backToList": "Kembali ke daftar resep",
     "recipes.clear": "Hapus",

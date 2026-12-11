@@ -1530,6 +1530,40 @@
     ]);
   }
 
+  function anyOfIngredientGroup(ingredient, ids) {
+    var anyOf = t('recipes.anyOfN', { n: i18n.n(ids.length) });
+    var groupLabel = GUIDE.recipeHelpers && typeof GUIDE.recipeHelpers.groupLabel === 'function'
+      ? GUIDE.recipeHelpers.groupLabel(ingredient, store)
+      : '';
+    if (!groupLabel) groupLabel = anyOf;
+    var sub = groupLabel === anyOf ? null : anyOf;
+    var first = store.getItem(ids[0]);
+    var optionsId = 'idlg-group-' + (++placeChipId);
+    var options = el('div', {
+      className: 'idlg-group-options chip-list', id: optionsId, role: 'group', hidden: true
+    }, ids.map(function (id) { return itemChip(id, { hideIcon: true }); }));
+    var chevron = el('span', { className: 'idlg-group-chev', 'aria-hidden': 'true' }, icon('chevDown', 16));
+    var toggle = el('button', {
+      type: 'button', className: 'idlg-group-toggle',
+      'aria-expanded': 'false', 'aria-controls': optionsId
+    }, [
+      el('span', { className: 'idlg-group-icon', 'aria-hidden': 'true' }, spriteImage(first && first.icon, '', 26)),
+      el('span', { className: 'idlg-group-copy' }, [
+        el('span', { className: 'idlg-group-label' }, groupLabel),
+        sub ? el('span', { className: 'idlg-group-sub' }, sub) : null
+      ]),
+      badge(t('item.count', { count: i18n.n(ingredient.count) }), 'count'),
+      chevron
+    ]);
+    toggle.addEventListener('click', function () {
+      var expanded = toggle.getAttribute('aria-expanded') === 'true';
+      toggle.setAttribute('aria-expanded', String(!expanded));
+      options.hidden = expanded;
+      chevron.classList.toggle('is-open', !expanded);
+    });
+    return el('div', { className: 'idlg-ingredient idlg-ingredient-group', role: 'group', 'aria-label': groupLabel }, [toggle, options]);
+  }
+
   function ingredientGroup(ingredient) {
     var label = util.ingredientLabel(ingredient, store.items);
     if (util.isRaw(ingredient.itemId)) {
@@ -1539,9 +1573,9 @@
       ]);
     }
     var ids = util.asArray(ingredient.itemId);
+    if (ids.length > 1) return anyOfIngredientGroup(ingredient, ids);
     return el('div', { className: 'idlg-ingredient', role: 'group', 'aria-label': label }, [
-      ids.length > 1 ? badge(t('recipes.anyOf'), 'choice') : null,
-      el('span', { className: 'chip-list' }, ids.map(function (id) { return itemChip(id, { hideIcon: ids.length > 1 }); })),
+      el('span', { className: 'chip-list' }, ids.map(function (id) { return itemChip(id, {}); })),
       badge(t('item.count', { count: i18n.n(ingredient.count) }), 'count')
     ]);
   }

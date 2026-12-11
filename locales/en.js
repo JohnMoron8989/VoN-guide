@@ -459,7 +459,6 @@
     "recipes.anyFruit": "Any fruit",
     "recipes.anyMeat": "Any meat",
     "recipes.anyMilk": "Any milk",
-    "recipes.anyOf": "Any of",
     "recipes.anyOfN": "Any of {n} items",
     "recipes.backToList": "Back to recipes",
     "recipes.clear": "Clear",
