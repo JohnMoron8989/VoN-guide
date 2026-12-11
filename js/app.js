@@ -280,6 +280,7 @@
     main.replaceChildren(result.node); updateNavigation(route);
     if (route.page === 'characters' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'character-detail');
     else if (route.page === 'fishing' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'fishing-detail');
+    else if (route.page === 'recipes' && route.id !== null && route.id !== undefined) document.body.setAttribute('data-page', 'recipe-detail');
     else document.body.removeAttribute('data-page');
     if (route.page === 'home') bindHomeSearch();
     document.title = t('app.documentTitle', { page: result.title, game: guideName() });
@@ -333,8 +334,10 @@
       return;
     }
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !isTypingTarget(event.target)) {
+      var recipeSearch = document.querySelector('.rc-search-input');
       event.preventDefault();
-      focusSearch();
+      if (recipeSearch) recipeSearch.focus();
+      else focusSearch();
     }
   });
 })(window);
