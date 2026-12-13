@@ -1454,5 +1454,10 @@
     });
   }
 
-  GUIDE.pages.fishing = { render: render };
+  function presetPlace(placeId) {
+    state.placeId = placeId === null || placeId === undefined || placeId === 'all' || placeId === '' ? null : String(placeId);
+    return state.placeId;
+  }
+
+  GUIDE.pages.fishing = { render: render, presetPlace: presetPlace };
 })(window);

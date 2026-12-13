@@ -2,16 +2,27 @@
   'use strict';
   var GUIDE = root.GUIDE = root.GUIDE || {};
   GUIDE.pages = GUIDE.pages || {};
-  var viewerId = 0;
-  var mapGalleryId = 0;
-  var fishListId = 0;
   var pendingChestKey = null;
-  var DETAIL_SECTION_ORDER = ['image', 'chests', 'monsters', 'gatherables', 'fish', 'notes'];
   var CHEST_OVERLAY_KEY = 'guide.chests.overlay';
   var MAP_CHEST_TYPES = ['obj_chest', 'obj_chest_lock_enemy'];
-  var MAP_IMAGE_PREVIEW_LIMIT = 6;
+  var AREA_GALLERY_LIMIT = 10;
+  var FISH_ROW_LIMIT = 12;
+  var metaCacheStore = null;
+  var metaCache = null;
+  var speciesCacheStore = null;
+  var speciesCache = null;
 
   function t(key, params) { return GUIDE.i18n.t(key, params); }
+  function n(value) { return GUIDE.i18n.n(value); }
+  function ui() { return GUIDE.ui; }
+
+  function isMobile() {
+    return !!(root.matchMedia && root.matchMedia('(max-width: 699px)').matches);
+  }
+
+  function reducedMotion() {
+    return !!(root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
 
   function mapChestsForArea(chests, areaId) {
     return GUIDE.chestsLogic.filterChests(chests, { areaId: areaId }).filter(function (chest) {
@@ -21,14 +32,6 @@
 
   function mapName(map) {
     return String(map && map.name || map && map.id || '');
-  }
-
-  function areaName(area) {
-    return area && area.isParent ? t('maps.area.main') : String(area && (area.label || area.id) || '');
-  }
-
-  function detailMapName(map, selectedArea) {
-    return selectedArea && !selectedArea.isParent ? areaName(selectedArea) : mapName(map);
   }
 
   function findArea(map, areaId) {
@@ -43,6 +46,26 @@
     });
   }
 
+  function childAreas(map) {
+    return visibleAreas(map).filter(function (area) { return !area.isParent; });
+  }
+
+  function areaLabel(area) {
+    return String(area && (area.label || area.id) || '');
+  }
+
+  function areaDisplayName(area) {
+    if (!area) return t('maps.area.main');
+    if (area.isParent) return t('maps.area.main');
+    var label = areaLabel(area);
+    if (/^\d+$/.test(label)) return t('maps.areas.areaN', { n: label });
+    return label;
+  }
+
+  function detailTitle(map, area) {
+    return area ? mapName(map) + ' · ' + areaDisplayName(area) : mapName(map);
+  }
+
   function areaHash(map, area) {
     var hash = '#/maps/' + encodeURIComponent(map.id);
     return area ? hash + '/' + encodeURIComponent(area.id) : hash;
@@ -52,300 +75,23 @@
     root.location.replace(areaHash(map, area));
   }
 
-  function areaChips(map, areaIds) {
-    if (!map || !map.group || !Array.isArray(areaIds) || !areaIds.length) return null;
-    var areas = areaIds.map(function (id) { return findArea(map, id); }).filter(function (area) {
-      return area && (area.isParent || String(area.label || area.id) !== String(area.id));
-    });
-    if (!areas.length) return null;
-    var names = areas.map(areaName);
-    return GUIDE.ui.el('small', {
-      className: 'map-area-chips',
-      'aria-label': t('maps.area.foundIn', { areas: names.join(t('common.listSeparator')) })
-    }, areas.map(function (area) { return GUIDE.ui.el('span', { className: 'map-area-chip' }, areaName(area)); }));
-  }
-
-  function sectionHeading(label, count) {
-    return GUIDE.ui.heading(2, count > 0 ? t('maps.section.count', { heading: label, count: GUIDE.i18n.n(count) }) : label);
+  function areaSelection(map, areaId) {
+    if (areaId === null || areaId === undefined || areaId === '') return { area: null, valid: true };
+    if (!map || !map.group) return { area: null, valid: false };
+    var found = findArea(map, areaId);
+    if (!found) return { area: null, valid: false };
+    if (found.isParent) return { area: null, valid: true };
+    return { area: found, valid: true };
   }
 
   function directImage(path, alt, size, className) {
-    var ui = GUIDE.ui;
-    if (!path) return ui.spriteImage(null, alt, size, className);
-    var image = ui.el('img', { className: 'pixel-icon ' + (className || ''), src: path, alt: alt || '', width: size, height: size, loading: 'lazy' });
-    image.addEventListener('error', function () { image.replaceWith(ui.spriteImage(null, alt, size, className)); }, { once: true });
+    var module = ui();
+    if (!path) return module.spriteImage(null, alt, size, className);
+    var image = module.el('img', {
+      className: 'pixel-icon ' + (className || ''), src: path, alt: alt || '', width: size, height: size, loading: 'lazy'
+    });
+    image.addEventListener('error', function () { image.replaceWith(module.spriteImage(null, alt, size, className)); }, { once: true });
     return image;
-  }
-
-  function imageInfo(map) {
-    if (Object.prototype.hasOwnProperty.call(map, 'image') && map.image === null) return null;
-    if (map.image && map.image.path) {
-      return { path: String(map.image.path), width: Number(map.image.width) || null, height: Number(map.image.height) || null };
-    }
-    var room = map.room || map.id;
-    if (!room) return null;
-    var encoded = encodeURIComponent(String(room));
-    return { path: 'assets/maps/' + encoded + '.png', fallbackPath: 'assets/maps/' + encoded + '_x1.png', width: null, height: null };
-  }
-
-  function openViewer(map, info, trigger, onViewDetail) {
-    var ui = GUIDE.ui;
-    var priorFocus = trigger || document.activeElement;
-    var priorOverflow = document.body.style.overflow;
-    var id = ++viewerId;
-    var titleId = 'map-viewer-title-' + id;
-    var pointers = new Map();
-    var naturalWidth = info.width || 0;
-    var naturalHeight = info.height || 0;
-    var scale = 1; var x = 0; var y = 0; var fitScale = 1; var closed = false;
-
-    var zoomText = ui.el('output', { className: 'map-viewer-zoom', 'aria-live': 'polite' });
-    var image = ui.el('img', {
-      className: 'map-viewer-image', src: info.path, alt: t('maps.image.alt', { name: mapName(map) }),
-      draggable: 'false', loading: 'eager'
-    });
-    var viewport = ui.el('div', { className: 'map-viewer-viewport', tabindex: '0', 'aria-label': t('maps.viewer.panArea') }, image);
-    var panel = ui.el('div', { className: 'map-viewer-panel', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId });
-    var overlay = ui.el('div', { className: 'map-viewer-overlay' }, panel);
-
-    function clamp(value) { return Math.max(0.25, Math.min(8, value)); }
-
-    function draw() {
-      image.style.transform = 'translate(' + x + 'px,' + y + 'px) scale(' + scale + ')';
-      zoomText.textContent = t('maps.viewer.zoomLevel', { percent: GUIDE.i18n.n(Math.round(scale * 100)) });
-    }
-
-    function centerAt(nextScale) {
-      scale = clamp(nextScale);
-      x = (viewport.clientWidth - naturalWidth * scale) / 2;
-      y = (viewport.clientHeight - naturalHeight * scale) / 2;
-      draw();
-    }
-
-    function fit() {
-      if (!naturalWidth || !naturalHeight || !viewport.clientWidth || !viewport.clientHeight) return;
-      fitScale = clamp(Math.min(viewport.clientWidth / naturalWidth, viewport.clientHeight / naturalHeight));
-      centerAt(fitScale);
-    }
-
-    function actual() {
-      if (!naturalWidth || !naturalHeight) return;
-      centerAt(1);
-    }
-
-    function zoomTo(nextScale, clientX, clientY) {
-      var next = clamp(nextScale);
-      if (next === scale) return;
-      var bounds = viewport.getBoundingClientRect();
-      var cx = clientX === undefined ? viewport.clientWidth / 2 : clientX - bounds.left;
-      var cy = clientY === undefined ? viewport.clientHeight / 2 : clientY - bounds.top;
-      var ratio = next / scale;
-      x = cx - (cx - x) * ratio;
-      y = cy - (cy - y) * ratio;
-      scale = next;
-      draw();
-    }
-
-    function close() {
-      if (closed) return;
-      closed = true;
-      document.removeEventListener('keydown', onKeydown);
-      root.removeEventListener('resize', fit);
-      root.removeEventListener('hashchange', close);
-      overlay.remove();
-      document.body.style.overflow = priorOverflow;
-      document.body.classList.remove('map-viewer-open');
-      if (priorFocus && document.contains(priorFocus)) priorFocus.focus({ preventScroll: true });
-    }
-
-    var closeButton = ui.button(t('maps.viewer.close'), close, { className: 'button map-viewer-close', 'aria-label': t('maps.viewer.close') });
-    var controls = ui.el('div', { className: 'map-viewer-controls', 'aria-label': t('maps.viewer.controls') }, [
-      ui.button(t('maps.viewer.zoomOut'), function () { zoomTo(scale / 1.25); }, { 'aria-label': t('maps.viewer.zoomOut'), title: t('maps.viewer.zoomOut') }),
-      zoomText,
-      ui.button(t('maps.viewer.zoomIn'), function () { zoomTo(scale * 1.25); }, { 'aria-label': t('maps.viewer.zoomIn'), title: t('maps.viewer.zoomIn') }),
-      ui.button(t('maps.viewer.fit'), fit),
-      ui.button(t('maps.viewer.actual'), actual),
-      onViewDetail ? ui.button(t('maps.area.viewDetail'), function () { close(); onViewDetail(); }) : null,
-      closeButton
-    ]);
-    panel.appendChild(ui.el('header', { className: 'map-viewer-header' }, [ui.heading(2, t('maps.viewer.title', { name: mapName(map) })), controls]));
-    panel.querySelector('h2').id = titleId;
-    panel.appendChild(viewport);
-
-    function onKeydown(event) {
-      if (event.key === 'Escape') { event.preventDefault(); close(); return; }
-      if (event.key === '+' || event.key === '=' || event.key === 'Add') { event.preventDefault(); zoomTo(scale * 1.25); return; }
-      if (event.key === '-' || event.key === '_' || event.key === 'Subtract') { event.preventDefault(); zoomTo(scale / 1.25); return; }
-      if (event.key === '0') { event.preventDefault(); actual(); return; }
-      var distance = 32;
-      if (event.key === 'ArrowLeft') x += distance;
-      else if (event.key === 'ArrowRight') x -= distance;
-      else if (event.key === 'ArrowUp') y += distance;
-      else if (event.key === 'ArrowDown') y -= distance;
-      else if (event.key === 'Tab') {
-        var focusable = Array.from(panel.querySelectorAll('button:not([disabled]),[tabindex="0"]'));
-        var first = focusable[0]; var last = focusable[focusable.length - 1];
-        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-        return;
-      } else return;
-      event.preventDefault(); draw();
-    }
-
-    viewport.addEventListener('wheel', function (event) {
-      event.preventDefault();
-      zoomTo(scale * (event.deltaY < 0 ? 1.15 : 1 / 1.15), event.clientX, event.clientY);
-    }, { passive: false });
-    viewport.addEventListener('dblclick', function (event) {
-      event.preventDefault();
-      if (Math.abs(scale - fitScale) < 0.01) actual(); else fit();
-    });
-    viewport.addEventListener('pointerdown', function (event) {
-      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      try { viewport.setPointerCapture(event.pointerId); } catch (_) { /* Pointer capture is optional. */ }
-    });
-    viewport.addEventListener('pointermove', function (event) {
-      if (!pointers.has(event.pointerId)) return;
-      var before = Array.from(pointers.values());
-      var previous = pointers.get(event.pointerId);
-      pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
-      var after = Array.from(pointers.values());
-      if (after.length >= 2 && before.length >= 2) {
-        var oldCenterX = (before[0].x + before[1].x) / 2; var oldCenterY = (before[0].y + before[1].y) / 2;
-        var newCenterX = (after[0].x + after[1].x) / 2; var newCenterY = (after[0].y + after[1].y) / 2;
-        var oldDistance = Math.hypot(before[0].x - before[1].x, before[0].y - before[1].y);
-        var newDistance = Math.hypot(after[0].x - after[1].x, after[0].y - after[1].y);
-        if (oldDistance > 0) zoomTo(scale * newDistance / oldDistance, oldCenterX, oldCenterY);
-        x += newCenterX - oldCenterX; y += newCenterY - oldCenterY; draw();
-      } else if (after.length === 1) {
-        x += event.clientX - previous.x; y += event.clientY - previous.y; draw();
-      }
-    });
-    function releasePointer(event) { pointers.delete(event.pointerId); }
-    viewport.addEventListener('pointerup', releasePointer);
-    viewport.addEventListener('pointercancel', releasePointer);
-    overlay.addEventListener('pointerdown', function (event) { if (event.target === overlay) close(); });
-    image.addEventListener('load', function () {
-      naturalWidth = image.naturalWidth || naturalWidth;
-      naturalHeight = image.naturalHeight || naturalHeight;
-      fit();
-    }, { once: true });
-
-    document.body.appendChild(overlay);
-    document.body.style.overflow = 'hidden';
-    document.body.classList.add('map-viewer-open');
-    document.addEventListener('keydown', onKeydown);
-    root.addEventListener('resize', fit);
-    root.addEventListener('hashchange', close, { once: true });
-    if (naturalWidth && naturalHeight) root.requestAnimationFrame(fit);
-    closeButton.focus({ preventScroll: true });
-  }
-
-  function missingImage() {
-    return GUIDE.ui.el('div', { className: 'map-image-missing', role: 'status' }, t('maps.image.missing'));
-  }
-
-  function chestEntryKey(chest) {
-    return String(chest && (chest.key || chest.instanceId) || 'unknown');
-  }
-
-  function chestCardId(chest) {
-    return 'chest-card-' + chestEntryKey(chest).replace(/[^A-Za-z0-9_-]/g, '-');
-  }
-
-  function setChestActive(interaction, chest, token, active) {
-    if (!interaction) return;
-    var key = chestEntryKey(chest);
-    if (!interaction.active.has(key)) interaction.active.set(key, new Set());
-    var tokens = interaction.active.get(key);
-    if (active) tokens.add(token); else tokens.delete(token);
-    if (!tokens.size) interaction.active.delete(key);
-    var highlighted = tokens.size > 0;
-    var card = interaction.cards.get(key);
-    var marker = interaction.markers.get(key);
-    if (card) card.classList.toggle('is-highlighted', highlighted);
-    if (marker) marker.classList.toggle('is-highlighted', highlighted);
-  }
-
-  function revealChestTarget(target, pulseClass) {
-    if (!target) return;
-    var reduced = root.matchMedia && root.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    target.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
-    try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
-    if (reduced) return;
-    target.classList.remove(pulseClass);
-    root.requestAnimationFrame(function () {
-      target.classList.add(pulseClass);
-      target.addEventListener('animationend', function () { target.classList.remove(pulseClass); }, { once: true });
-    });
-  }
-
-  function markerIsVisible(interaction, key) {
-    if (!interaction || !interaction.markersEnabled) return false;
-    var marker = interaction.markers.get(key);
-    if (!marker || marker.hidden) return false;
-    var layer = marker.closest('.map-chest-markers');
-    return !layer || !layer.hidden;
-  }
-
-  function revealPendingChestAfterRender(interaction) {
-    var key = pendingChestKey;
-    pendingChestKey = null;
-    if (!key || !markerIsVisible(interaction, key)) return;
-    root.requestAnimationFrame(function () {
-      root.requestAnimationFrame(function () {
-        root.requestAnimationFrame(function () {
-          if (markerIsVisible(interaction, key)) revealChestTarget(interaction.markers.get(key), 'map-chest-marker-pulse');
-        });
-      });
-    });
-  }
-
-  function registerChestCard(interaction, chest, card, navigateToArea) {
-    if (!interaction) return;
-    var key = chestEntryKey(chest);
-    interaction.cards.set(key, card);
-    interaction.updateCard(key);
-    if (interaction.active.has(key)) card.classList.add('is-highlighted');
-    card.addEventListener('pointerenter', function () { setChestActive(interaction, chest, 'card-pointer', true); });
-    card.addEventListener('pointerleave', function () { setChestActive(interaction, chest, 'card-pointer', false); });
-    card.addEventListener('focusin', function () { setChestActive(interaction, chest, 'card-focus', true); });
-    card.addEventListener('focusout', function (event) {
-      if (!event.relatedTarget || !card.contains(event.relatedTarget)) setChestActive(interaction, chest, 'card-focus', false);
-    });
-    card.addEventListener('click', function (event) {
-      var interactive = event.target && event.target.closest ? event.target.closest('button, a, input, select, textarea, summary, [role="button"], [role="link"]') : null;
-      if (interactive && card.contains(interactive)) return;
-      if (markerIsVisible(interaction, key)) {
-        revealChestTarget(interaction.markers.get(key), 'map-chest-marker-pulse');
-      } else if (navigateToArea) {
-        navigateToArea();
-      }
-    });
-  }
-
-  function createChestInteraction() {
-    return {
-      cards: new Map(), markers: new Map(), active: new Map(), markersEnabled: false,
-      updateCard: function (key) {
-        var card = this.cards.get(key);
-        var marker = this.markers.get(key);
-        if (card) card.classList.toggle('has-map-marker', !!(this.markersEnabled && marker && !marker.hidden));
-      },
-      setMarkersEnabled: function (enabled) {
-        this.markersEnabled = !!enabled;
-        var self = this;
-        this.cards.forEach(function (_, key) { self.updateCard(key); });
-      },
-      setVisible: function (keys) {
-        var visible = new Set(keys || []);
-        var self = this;
-        this.markers.forEach(function (marker, key) {
-          marker.hidden = !visible.has(key);
-          self.updateCard(key);
-        });
-      }
-    };
   }
 
   function storageValue(key, fallback) {
@@ -359,252 +105,279 @@
   }
 
   function overlayEnabled() {
-    var saved = storageValue(CHEST_OVERLAY_KEY, 'false');
-    return saved === 'true';
+    return storageValue(CHEST_OVERLAY_KEY, 'true') === 'true';
   }
 
-  function overlayRoomSize(map, chests) {
-    var chest = (chests || []).find(function (entry) { return entry && entry.roomSize && Number(entry.roomSize.width) > 0 && Number(entry.roomSize.height) > 0; });
-    return chest ? chest.roomSize : map && map.size;
+  function chestEntryKey(chest) {
+    return String(chest && (chest.key || chest.instanceId) || 'unknown');
   }
 
-  function addMapMarkers(layer, chests, size, interaction) {
-    var fragment = document.createDocumentFragment();
-    (chests || []).forEach(function (chest) {
-      var position = GUIDE.chestsLogic.markerPosition(chest, size);
-      if (!position) return;
-      var marked = typeof chest.mark === 'number' && Number.isFinite(chest.mark);
-      var mark = marked ? ('#' + GUIDE.i18n.n(chest.mark)) : t('maps.chests.noMarkerValue');
-      var marker = GUIDE.ui.el('button', {
-        type: 'button', className: 'map-chest-marker' + (marked ? '' : ' map-chest-marker-unmarked'),
-        'aria-label': t('maps.chests.overlay.markerLabel', { mark: mark, type: chest.typeName || chest.type || t('common.unknown') }),
-        'aria-controls': chestCardId(chest)
-      }, marked ? mark : null);
-      marker.style.left = position.leftPct + '%';
-      marker.style.top = position.topPct + '%';
-      marker.addEventListener('pointerenter', function () { setChestActive(interaction, chest, 'marker-pointer', true); });
-      marker.addEventListener('pointerleave', function () { setChestActive(interaction, chest, 'marker-pointer', false); });
-      marker.addEventListener('focus', function () { setChestActive(interaction, chest, 'marker-focus', true); });
-      marker.addEventListener('blur', function () { setChestActive(interaction, chest, 'marker-focus', false); });
-      marker.addEventListener('click', function () {
-        var card = interaction && interaction.cards.get(chestEntryKey(chest));
-        if (!card) return;
-        revealChestTarget(card, 'chest-card-pulse');
-      });
-      interaction.markers.set(chestEntryKey(chest), marker);
-      fragment.appendChild(marker);
-    });
-    layer.appendChild(fragment);
+  function chestCardId(chest) {
+    return 'chest-card-' + chestEntryKey(chest).replace(/[^A-Za-z0-9_-]/g, '-');
   }
 
-  function imageSection(map, overlayOptions) {
-    var ui = GUIDE.ui;
-    var info = imageInfo(map);
-    var body = ui.el('div', { className: 'map-image-body' });
-    var section = ui.el('section', { className: 'panel map-image-section' }, [sectionHeading(t('maps.image.title'), 0), body]);
-    if (!info) { body.appendChild(missingImage()); return section; }
-
-    var caption = ui.el('figcaption', { className: 'map-image-caption' });
-    var image = ui.el('img', {
-      className: 'map-image', src: info.path, alt: t('maps.image.alt', { name: mapName(map) }), loading: 'eager', decoding: 'async'
-    });
-    if (info.width) image.setAttribute('width', info.width);
-    if (info.height) image.setAttribute('height', info.height);
-    function setCaption(width, height) {
-      caption.textContent = t('maps.image.caption', { width: GUIDE.i18n.n(width), height: GUIDE.i18n.n(height) });
-    }
-    if (info.width && info.height) setCaption(info.width, info.height);
-    var trigger = ui.el('button', {
-      type: 'button', className: 'map-image-trigger', 'aria-label': t('maps.image.viewFull'), title: t('maps.image.viewFull'),
-      onClick: function () { openViewer(map, info, trigger); }
-    }, image);
-    var imageWrap = ui.el('div', { className: 'map-image-overlay-wrap' }, trigger);
-    var figure = ui.el('figure', { className: 'map-image-figure' }, [imageWrap, caption]);
-    var viewButton = ui.button(t('maps.image.viewFull'), function () { openViewer(map, info, viewButton); });
-    body.appendChild(figure); body.appendChild(ui.el('div', { className: 'map-image-actions' }, viewButton));
-    if (overlayOptions && overlayOptions.interaction) {
-      overlayOptions.interaction.markers.clear();
-      overlayOptions.interaction.setMarkersEnabled(false);
-    }
-    var overlayChests = overlayOptions && overlayOptions.chests || [];
-    var roomSize = overlayRoomSize(map, overlayChests);
-    if (overlayChests.length && GUIDE.chestsLogic.canOverlay(info, roomSize)) {
-      var markerLayer = ui.el('div', { className: 'map-chest-markers', 'aria-hidden': 'false' });
-      var enabled = overlayEnabled();
-      markerLayer.hidden = !enabled;
-      addMapMarkers(markerLayer, overlayChests, roomSize, overlayOptions.interaction);
-      imageWrap.appendChild(markerLayer);
-      overlayOptions.interaction.setMarkersEnabled(enabled);
-      var checkbox = ui.el('input', { type: 'checkbox', checked: enabled });
-      checkbox.addEventListener('change', function () {
-        markerLayer.hidden = !checkbox.checked;
-        overlayOptions.interaction.setMarkersEnabled(checkbox.checked);
-        saveStorageValue(CHEST_OVERLAY_KEY, String(checkbox.checked));
-      });
-      body.appendChild(ui.el('div', { className: 'map-chest-overlay-controls' }, [
-        ui.el('label', { className: 'check-label' }, [checkbox, ui.el('span', {}, t('maps.chests.overlay.show'))]),
-        ui.el('small', {}, t('maps.chests.overlay.note'))
-      ]));
-    } else if (overlayChests.length && info.width && info.height && roomSize && roomSize.width && roomSize.height) {
-      body.appendChild(ui.el('p', { className: 'map-chest-overlay-unavailable' }, t('maps.chests.overlay.unavailable')));
-    }
-    image.addEventListener('load', function () {
-      info.width = info.width || image.naturalWidth;
-      info.height = info.height || image.naturalHeight;
-      if (info.width) image.setAttribute('width', info.width);
-      if (info.height) image.setAttribute('height', info.height);
-      if (info.width && info.height) setCaption(info.width, info.height);
-    }, { once: true });
-    image.addEventListener('error', function () {
-      if (info.fallbackPath && image.getAttribute('src') !== info.fallbackPath) {
-        info.path = info.fallbackPath;
-        image.src = info.fallbackPath;
-        return;
-      }
-      if (overlayOptions && overlayOptions.interaction) {
-        overlayOptions.interaction.markers.clear();
-        overlayOptions.interaction.setMarkersEnabled(false);
-      }
-      body.replaceChildren(missingImage());
-    });
-    return section;
+  function chestNumber(chest, allChests) {
+    if (chest && typeof chest.mark === 'number' && Number.isFinite(chest.mark)) return n(chest.mark);
+    var index = (allChests || []).findIndex(function (entry) { return chestEntryKey(entry) === chestEntryKey(chest); });
+    return n(Math.max(1, index + 1));
   }
 
-  function groupImageSection(map, selectedArea, overlayOptions) {
-    if (selectedArea) {
-      return imageSection(Object.assign({}, selectedArea, {
-        name: t('maps.area.imageName', { name: mapName(map), area: areaName(selectedArea) })
-      }), overlayOptions);
-    }
-    if (overlayOptions && overlayOptions.interaction) {
-      overlayOptions.interaction.markers.clear();
-      overlayOptions.interaction.setMarkersEnabled(false);
-    }
-    var ui = GUIDE.ui;
-    var areas = visibleAreas(map);
-    var expanded = false;
-    var galleryId = 'map-area-gallery-' + (++mapGalleryId);
-    var gallery = ui.el('div', { id: galleryId, className: 'map-area-gallery' });
-    var toggle = areas.length > MAP_IMAGE_PREVIEW_LIMIT ? ui.button('', function () {
-      expanded = !expanded;
-      draw();
-    }, { 'aria-controls': galleryId }) : null;
-
-    function galleryItem(area) {
-      var label = areaName(area);
-      var info = imageInfo(area);
-      var imageName = t('maps.area.imageName', { name: mapName(map), area: label });
-      var media = info ? ui.el('img', {
-        className: 'map-area-gallery-image', src: info.path,
-        alt: t('maps.area.imageAlt', { name: mapName(map), area: label }), loading: 'lazy'
-      }) : missingImage();
-      var button = ui.el('button', {
-        type: 'button', className: 'map-area-gallery-item',
-        'aria-label': t('maps.viewer.title', { name: imageName }), title: t('maps.image.viewFull'), disabled: !info,
-        onClick: function () {
-          if (info) openViewer(Object.assign({}, area, { name: imageName }), info, button, area.isParent ? null : function () { selectArea(map, area); });
-        }
-      }, [media, ui.el('span', { className: 'map-area-gallery-label' }, label)]);
-      if (info) media.addEventListener('error', function () {
-        if (info.fallbackPath && media.getAttribute('src') !== info.fallbackPath) {
-          info.path = info.fallbackPath;
-          media.src = info.fallbackPath;
-          return;
-        }
-        info = null;
-        button.disabled = true;
-        media.replaceWith(missingImage());
-      });
-      return button;
-    }
-
-    function draw() {
-      gallery.replaceChildren();
-      (expanded ? areas : areas.slice(0, MAP_IMAGE_PREVIEW_LIMIT)).forEach(function (area) {
-        gallery.appendChild(galleryItem(area));
-      });
-      if (toggle) {
-        toggle.textContent = expanded ? t('maps.image.showLess') : t('maps.image.showMore');
-        toggle.setAttribute('aria-expanded', String(expanded));
-      }
-    }
-
-    draw();
-    return ui.el('section', { className: 'panel map-image-section' }, [
-      sectionHeading(t('maps.image.title'), 0),
-      gallery,
-      toggle ? ui.el('div', { className: 'map-image-actions' }, toggle) : null
-    ]);
-  }
-
-  function areaSelector(map, selectedArea) {
-    var ui = GUIDE.ui;
-    var choices = [{ area: null, label: t('maps.area.all') }].concat(visibleAreas(map).map(function (area) {
-      return { area: area, label: areaName(area) };
-    }));
-    var tabs = [];
-    var tablist = ui.el('div', { className: 'map-area-tabs', role: 'tablist', 'aria-label': t('maps.area.label') });
-    choices.forEach(function (choice, index) {
-      var selected = choice.area ? selectedArea && String(choice.area.id) === String(selectedArea.id) : !selectedArea;
-      var tab = ui.button(choice.label, function () { selectArea(map, choice.area); }, {
-        className: 'map-area-tab', role: 'tab', 'aria-selected': String(!!selected), tabindex: selected ? '0' : '-1'
-      });
-      tab.addEventListener('keydown', function (event) {
-        var next = null;
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
-        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
-        else if (event.key === 'Home') next = 0;
-        else if (event.key === 'End') next = tabs.length - 1;
-        if (next === null) return;
-        event.preventDefault();
-        tabs[next].focus();
-        tabs[next].click();
-      });
-      tabs.push(tab); tablist.appendChild(tab);
-    });
-    return tablist;
+  function chestNumberMap(chests) {
+    var result = new Map();
+    (chests || []).forEach(function (chest) { result.set(chestEntryKey(chest), chestNumber(chest, chests)); });
+    return result;
   }
 
   function chestType(store, chest) {
-    return store.chestIndexes.typesById.get(String(chest && chest.type)) || { id: chest && chest.type, name: chest && chest.typeName || t('common.unknown') };
+    return store.chestIndexes.typesById.get(String(chest && chest.type)) || {
+      id: chest && chest.type, name: chest && chest.typeName || t('common.unknown')
+    };
   }
 
-  function itemDisplayName(store, itemId) {
+  function chestUnlockType(chest) {
+    return String(chest && chest.unlock && chest.unlock.type || 'none');
+  }
+
+  function chestStatus(chest) {
+    var unlock = chestUnlockType(chest);
+    if (unlock === 'enemies') return { key: 'locked', text: t('maps.chest.lockedEnemies'), locked: true };
+    if (unlock === 'key') return { key: 'key', text: t('maps.chest.needsKey'), locked: true };
+    if (unlock === 'none') return { key: 'open', text: t('maps.chest.open'), locked: false };
+    return { key: 'other', text: t('maps.chests.filter.unlock.other'), locked: false };
+  }
+
+  function chestRegionName(chest) {
+    var region = String(chest && chest.position && chest.position.region || '');
+    if (region === 'upper-left') return t('maps.chest.region.upperLeft');
+    if (region === 'top') return t('maps.chest.region.top');
+    if (region === 'upper-right') return t('maps.chest.region.upperRight');
+    if (region === 'left') return t('maps.chest.region.left');
+    if (region === 'center') return t('maps.chest.region.center');
+    if (region === 'right') return t('maps.chest.region.right');
+    if (region === 'lower-left') return t('maps.chest.region.lowerLeft');
+    if (region === 'bottom') return t('maps.chest.region.bottom');
+    if (region === 'lower-right') return t('maps.chest.region.lowerRight');
+    return null;
+  }
+
+  function chestTitle(chest) {
+    var region = chestRegionName(chest);
+    return region ? t('maps.chest.title', { region: region }) : t('maps.chest.titleFallback');
+  }
+
+  function pinLabel(chest, number) {
+    return t('maps.chest.pinLabel', { n: number, state: chestStatus(chest).text });
+  }
+
+  function itemName(store, itemId) {
     var item = store.getItem(itemId);
-    return item ? String(item.name && item.name.raw ? item.name.raw : item.name) : t('maps.chests.itemFallback', { id: GUIDE.i18n.n(itemId) });
+    if (!item) return t('maps.chests.itemFallback', { id: n(itemId) });
+    return String(item.name && item.name.raw ? item.name.raw : item.name);
   }
 
-  function appendChestText(node, value, store, itemLinks) {
-    var parts = GUIDE.chestsLogic.splitPlaceholders(value);
-    if (!parts.length) {
-      node.appendChild(document.createTextNode(t('common.unknown')));
-      return;
+  function imageInfo(source) {
+    if (!source) return null;
+    if (Object.prototype.hasOwnProperty.call(source, 'image') && source.image === null) return null;
+    var data = source.image;
+    if (!data || !data.path) return null;
+    var width = Number(data.width) || Number(source.size && source.size.width) || null;
+    var height = Number(data.height) || Number(source.size && source.size.height) || null;
+    return {
+      id: String(source.id),
+      path: String(data.path),
+      previewPath: GUIDE.util.thumb('map', source.id, 'md') || String(data.path),
+      cardPath: GUIDE.util.thumb('map', source.id) || String(data.path),
+      width: width,
+      height: height,
+      alt: t('maps.image.alt', { name: source.name ? String(source.name) : mapName(source) })
+    };
+  }
+
+  function areaImageInfo(map, area) {
+    if (area) {
+      var info = imageInfo(area);
+      if (!info) return null;
+      info.alt = t('maps.area.imageAlt', { name: mapName(map), area: areaDisplayName(area) });
+      return info;
     }
-    parts.forEach(function (part) {
-      if (part.type === 'text') node.appendChild(document.createTextNode(part.value));
-      else {
-        var name = itemDisplayName(store, part.itemId);
-        if (!itemLinks) node.appendChild(document.createTextNode(name));
-        else {
-          var button = GUIDE.ui.button(name, function () { GUIDE.ui.showItem(part.itemId, button); }, {
-            className: 'text-button chest-inline-item', 'aria-label': t('item.open', { name: name })
-          });
-          node.appendChild(button);
-        }
+    return imageInfo(map);
+  }
+
+  function overlayRoomSize(map, chests) {
+    var chest = (chests || []).find(function (entry) {
+      return entry && entry.roomSize && Number(entry.roomSize.width) > 0 && Number(entry.roomSize.height) > 0;
+    });
+    return chest ? chest.roomSize : map && map.size;
+  }
+
+  function speciesIndex(store) {
+    if (speciesCacheStore === store && speciesCache) return speciesCache;
+    var groups = GUIDE.fishingSpecies && GUIDE.fishingSpecies.groupSpecies
+      ? GUIDE.fishingSpecies.groupSpecies(store.lists.fish || []) : [];
+    var byItem = new Map();
+    groups.forEach(function (species) {
+      byItem.set(Number(species.itemId), species);
+      Object.keys(species.variants || {}).forEach(function (key) {
+        var variant = species.variants[key];
+        if (variant && variant.itemId !== null && variant.itemId !== undefined) byItem.set(Number(variant.itemId), species);
+      });
+    });
+    speciesCacheStore = store;
+    speciesCache = { groups: groups, byItem: byItem };
+    return speciesCache;
+  }
+
+  function speciesForEntries(store, entries) {
+    var index = speciesIndex(store);
+    var found = new Map();
+    (entries || []).forEach(function (entry) {
+      var species = index.byItem.get(Number(entry.itemId));
+      if (!species) {
+        var resolved = GUIDE.mapsLogic.resolveItem(entry.itemId, store.lists.items, store.lists.fish, store.lists.sprites);
+        species = {
+          id: Number(entry.itemId), itemId: entry.itemId, name: resolved.name, icon: resolved.icon,
+          price: null, variants: { normal: { itemId: entry.itemId } }, variantKeys: ['normal']
+        };
       }
+      found.set(String(species.id), species);
+    });
+    return Array.from(found.values()).sort(function (a, b) {
+      return String(a.name).localeCompare(String(b.name), GUIDE.i18n.getLocale());
     });
   }
 
-  function chestAreaChip(map, chest) {
-    if (!map.group || chest.areaId === null || chest.areaId === undefined) return null;
-    var area = findArea(map, chest.areaId);
-    var technicalLabel = area && !area.isParent && String(area.label || area.id) === String(area.id);
-    var label = area && !technicalLabel ? areaName(area) : chest.areaLabel;
-    if (!label) label = t('maps.chests.areaUnknown');
-    return GUIDE.ui.el('small', {
-      className: 'map-area-chip chest-area-chip',
-      'aria-label': t('maps.chests.areaChipLabel', { area: label })
-    }, area && area.isParent ? label : (label === t('maps.chests.areaUnknown') ? label : t('maps.chests.areaChip', { area: label })));
+  function areaOrMapEntries(entries, mapId, areaId) {
+    var direct = GUIDE.mapsLogic.filterByArea(entries, areaId);
+    var merged = new Map();
+    direct.concat((entries || []).filter(function (entry) {
+      return !Array.isArray(entry && entry.areas) || !entry.areas.length ||
+        entry.areas.some(function (id) { return String(id) === String(mapId); });
+    })).forEach(function (entry) {
+      merged.set(String(entry.itemId), entry);
+    });
+    return Array.from(merged.values());
+  }
+
+  function monsterAreaCount(store, mapId, areaId, monsterId) {
+    var monster = store.monsters.get(String(monsterId));
+    if (!monster || !Array.isArray(monster.locations)) return null;
+    var total = 0;
+    var found = false;
+    monster.locations.forEach(function (location) {
+      var target = store.mapIndexes.roomToMap.get(location.placeId);
+      if (!target) return;
+      if (String(target.mapId) !== String(mapId)) return;
+      if (target.areaId === null || target.areaId === undefined) return;
+      if (String(target.areaId) !== String(areaId)) return;
+      found = true;
+      total += Number(location.placedCount) || 0;
+    });
+    return found ? total : null;
+  }
+
+  function buildMeta(store) {
+    if (metaCacheStore === store && metaCache) return metaCache;
+    var result = new Map();
+    (store.mapIndexes.maps || []).forEach(function (map) {
+      var allChests = store.chestIndexes.chestsByMap.get(String(map.id)) || [];
+      var mapChests = mapChestsForArea(allChests, null);
+      var monsters = store.mapIndexes.monstersByMap.get(String(map.id)) || [];
+      var fishEntries = store.mapIndexes.fishByMap.get(String(map.id)) || [];
+      var fishSpecies = speciesForEntries(store, fishEntries);
+      var areas = childAreas(map);
+      var areaById = new Map();
+      visibleAreas(map).forEach(function (area) {
+        var selectedId = area.isParent ? null : area.id;
+        var areaChests = mapChestsForArea(allChests, selectedId);
+        var areaMonsters = area.isParent ? monsters : GUIDE.mapsLogic.filterByArea(monsters, area.id);
+        var areaFishEntries = area.isParent ? fishEntries : areaOrMapEntries(fishEntries, map.id, area.id);
+        var areaSpecies = speciesForEntries(store, areaFishEntries);
+        var counts = new Map();
+        areaMonsters.forEach(function (entry) {
+          var count = monsterAreaCount(store, map.id, area.id, entry.monsterId);
+          if (count !== null) counts.set(String(entry.monsterId), count);
+        });
+        areaById.set(String(area.id), {
+          area: area,
+          chests: areaChests,
+          monsterEntries: areaMonsters,
+          fishEntries: areaFishEntries,
+          fishSpecies: areaSpecies,
+          monsterCounts: counts
+        });
+      });
+      result.set(String(map.id), {
+        map: map,
+        chests: mapChests,
+        monsters: monsters,
+        fishEntries: fishEntries,
+        fishSpecies: fishSpecies,
+        areas: areas,
+        areaById: areaById
+      });
+    });
+    metaCacheStore = store;
+    metaCache = result;
+    return result;
+  }
+
+  function currentMeta(meta, area) {
+    if (!area) return meta;
+    var entry = meta.areaById.get(String(area.id));
+    if (!entry) return meta;
+    return {
+      chests: entry.chests,
+      monsters: entry.monsterEntries,
+      fishEntries: entry.fishEntries,
+      fishSpecies: entry.fishSpecies,
+      monsterCounts: entry.monsterCounts,
+      area: entry.area
+    };
+  }
+
+  function statsFor(meta) {
+    return {
+      chests: meta.chests.length,
+      monsters: meta.monsters.length,
+      fish: meta.fishSpecies.length
+    };
+  }
+
+  function statNode(iconName, count, label, className) {
+    var module = ui();
+    return module.el('span', {
+      className: 'mp-stat ' + (className || ''),
+      title: label,
+      'aria-label': label + ': ' + n(count)
+    }, [module.icon(iconName, 14), module.el('b', {}, n(count))]);
+  }
+
+  function statBlock(iconName, count, label, className) {
+    var module = ui();
+    return module.el('div', { className: 'md-stat ' + (className || '') }, [
+      module.el('span', { className: 'md-stat-icon', 'aria-hidden': 'true' }, module.icon(iconName, 21)),
+      module.el('span', { className: 'md-stat-copy' }, [
+        module.el('strong', {}, n(count)),
+        module.el('small', {}, label)
+      ])
+    ]);
+  }
+
+  function mapStatsNodes(meta, className) {
+    var stats = statsFor(meta);
+    var nodes = [];
+    if (stats.chests) nodes.push(statNode('bag', stats.chests, t('maps.chests'), 'is-chest'));
+    if (stats.monsters) nodes.push(statNode('sword', stats.monsters, t('maps.monsters'), 'is-monster'));
+    if (stats.fish) nodes.push(statNode('fish', stats.fish, t('maps.fish'), 'is-fish'));
+    if (!nodes.length) nodes.push(ui().el('span', { className: 'mp-card-nothing' }, t('maps.card.nothing')));
+    return ui().el('span', { className: 'mp-stats ' + (className || '') }, nodes);
+  }
+
+  function summaryCounts(chest) {
+    var summary = GUIDE.chestsLogic.contentsSummary(chest && chest.contents);
+    return { items: (chest && chest.contents && chest.contents.items || []).filter(function (entry) {
+      return entry && typeof entry.itemId === 'number';
+    }), extras: summary.extras || [] };
   }
 
   function confidenceBadge(chest) {
@@ -612,193 +385,1313 @@
     if (chest.confidence === 'low') label = t('maps.chests.unverified');
     else if (chest.confidence === 'medium') label = t('maps.chests.partlyVerified');
     else return null;
-    return GUIDE.ui.tooltip(GUIDE.ui.badge(label, 'warning chest-confidence'), t('maps.chests.unverifiedHint'));
+    return GUIDE.ui.tooltip(GUIDE.ui.el('span', { className: 'md-confidence' }, label), t('maps.chests.unverifiedHint'));
   }
 
-  function rawChestValue(raw) {
-    var value = raw && typeof raw === 'object' && raw.raw !== undefined ? raw.raw : raw;
-    return GUIDE.ui.tooltip(GUIDE.ui.el('span', { className: 'raw-value' }, t('value.cannotCompute')), t('value.rawTitle', { raw: String(value || t('common.unknown')) }));
+  function highlight(text, query) {
+    var value = String(text === null || text === undefined ? '' : text);
+    var needle = String(query || '').trim();
+    if (!needle) return [document.createTextNode(value)];
+    var index = value.toLocaleLowerCase().indexOf(needle.toLocaleLowerCase());
+    if (index === -1) return [document.createTextNode(value)];
+    return [
+      document.createTextNode(value.slice(0, index)),
+      ui().el('mark', {}, value.slice(index, index + needle.length)),
+      document.createTextNode(value.slice(index + needle.length))
+    ];
   }
 
-  function chestItemNode(entry) {
-    var ui = GUIDE.ui;
-    if (!entry || typeof entry.itemId !== 'number' || !Number.isFinite(entry.itemId)) return rawChestValue(entry && (entry.itemId || entry.raw));
-    var min = entry.min; var max = entry.max;
-    var fixed = typeof min === 'number' && Number.isFinite(min) && min === max;
-    var chip = ui.itemChip(entry.itemId, { count: fixed && min !== 1 ? min : null });
-    var children = [chip];
-    if (typeof min === 'number' && Number.isFinite(min) && typeof max === 'number' && Number.isFinite(max) && min !== max) {
-      children.push(ui.badge(t('maps.chests.quantityRange', { min: GUIDE.i18n.n(min), max: GUIDE.i18n.n(max) }), 'count'));
-    } else if (GUIDE.util.isRaw(min) || GUIDE.util.isRaw(max) || entry.raw) {
-      children.push(rawChestValue(GUIDE.util.isRaw(min) ? min : (GUIDE.util.isRaw(max) ? max : entry.raw)));
+  function imageNode(info, alt, className, variant, eager) {
+    var module = ui();
+    var src = variant === 'md' ? info.previewPath : info.cardPath;
+    var image = module.el('img', {
+      className: className || '', src: src, alt: alt || info.alt || '', loading: eager ? 'eager' : 'lazy', decoding: 'async'
+    });
+    image.addEventListener('error', function () {
+      var current = image.getAttribute('src');
+      if (current !== info.path) { image.setAttribute('src', info.path); return; }
+      image.replaceWith(mediaPlaceholder());
+    });
+    return image;
+  }
+
+  function mediaPlaceholder() {
+    return ui().el('span', { className: 'mp-media-placeholder', 'aria-hidden': 'true' }, [
+      ui().icon('map', 26),
+      ui().el('span', {}, t('maps.card.noImage'))
+    ]);
+  }
+
+  function mapMedia(meta) {
+    var module = ui();
+    var info = imageInfo(meta.map);
+    var media = module.el('span', { className: 'mp-card-media' });
+    if (info) media.appendChild(imageNode(info, mapName(meta.map), 'mp-card-image', 'card'));
+    else media.appendChild(mediaPlaceholder());
+    if (meta.areas.length) {
+      media.appendChild(module.el('span', { className: 'mp-card-areas' }, [
+        module.icon('layers', 13),
+        module.el('span', {}, t('maps.card.areas', { n: n(meta.areas.length) }))
+      ]));
     }
-    if (typeof entry.chancePct === 'number' && Number.isFinite(entry.chancePct)) {
-      children.push(ui.badge(t('maps.chests.chance', { chance: GUIDE.fishingRate.formatPercent(entry.chancePct) }), 'neutral'));
-    } else if (GUIDE.util.isRaw(entry.chancePct)) children.push(rawChestValue(entry.chancePct));
-    return ui.el('span', { className: 'chest-loot-item' }, children);
+    media.appendChild(module.el('span', { className: 'mp-card-arrow', 'aria-hidden': 'true' }, module.icon('chev', 18)));
+    return media;
   }
 
-  function extraTypeLabel(type) {
-    if (type === 'money') return t('maps.chests.extra.money');
-    if (type === 'exp') return t('maps.chests.extra.exp');
-    return t('maps.chests.extra.other');
-  }
-
-  function chestExtraNode(extra) {
-    var type = extraTypeLabel(extra && extra.type);
-    var min = extra && extra.min; var max = extra && extra.max;
-    if (typeof min === 'number' && Number.isFinite(min) && typeof max === 'number' && Number.isFinite(max)) {
-      var label = min === max ? t('maps.chests.extra.fixed', { type: type, count: GUIDE.i18n.n(min) }) : t('maps.chests.extra.range', { type: type, min: GUIDE.i18n.n(min), max: GUIDE.i18n.n(max) });
-      return GUIDE.ui.badge(label, 'neutral chest-extra-chip');
-    }
-    if (extra && (extra.raw || GUIDE.util.isRaw(min) || GUIDE.util.isRaw(max))) {
-      var raw = extra.raw || (GUIDE.util.isRaw(min) ? min : max);
-      var value = raw && raw.raw !== undefined ? raw.raw : raw;
-      return GUIDE.ui.tooltip(GUIDE.ui.badge(t('maps.chests.extra.cannotCompute', { type: type }), 'neutral chest-extra-chip'), t('value.rawTitle', { raw: String(value) }));
-    }
-    return GUIDE.ui.badge(t('maps.chests.extra.unknown', { type: type }), 'neutral chest-extra-chip');
-  }
-
-  function chestCard(map, store, chest, language, showArea, interaction) {
-    var ui = GUIDE.ui;
-    var type = chestType(store, chest);
-    var marked = typeof chest.mark === 'number' && Number.isFinite(chest.mark);
-    var markText = marked ? ('#' + GUIDE.i18n.n(chest.mark)) : t('maps.chests.noMarkerValue');
-    var markLabel = marked ? t('maps.chests.marker', { mark: markText }) : t('maps.chests.noMarker');
-    var icon = type.icon ? directImage(type.icon, '', 32, 'chest-type-icon') : ui.spriteImage(type.sprite, '', 32, 'chest-type-icon');
-    var how = ui.el('p', { className: 'chest-text' });
-    appendChestText(how, GUIDE.chestsLogic.pickText(chest.howToGet, language), store, true);
-    var summary = GUIDE.chestsLogic.contentsSummary(chest.contents);
-    var loot = ui.el('div', { className: 'chest-loot-list' });
-    (chest.contents && chest.contents.items || []).forEach(function (entry) { loot.appendChild(chestItemNode(entry)); });
-    summary.extras.forEach(function (extra) { loot.appendChild(chestExtraNode(extra)); });
-    var card = ui.el('li', { id: chestCardId(chest), className: 'chest-card', tabindex: '-1' }, [
-      ui.el('span', { className: 'chest-mark-badge', 'aria-label': markLabel }, markText),
-      ui.el('div', { className: 'chest-card-body' }, [
-        ui.el('div', { className: 'chest-title-row' }, [icon, ui.heading(3, String(type.name || chest.typeName || t('common.unknown'))), showArea ? chestAreaChip(map, chest) : null, confidenceBadge(chest)]),
-        ui.el('div', { className: 'chest-copy-block' }, [ui.el('strong', {}, t('maps.chests.howToGet')), how]),
-        loot
+  function mapCard(meta) {
+    var module = ui();
+    var map = meta.map;
+    var link = module.el('a', {
+      className: 'mp-card', href: '#/maps/' + encodeURIComponent(map.id),
+      'aria-label': t('maps.card.open', { name: mapName(map) }) + '. ' + mapStatsText(meta)
+    }, [
+      mapMedia(meta),
+      module.el('span', { className: 'mp-card-body' }, [
+        module.el('span', { className: 'mp-card-name' }, mapName(map)),
+        mapStatsNodes(meta)
       ])
     ]);
-    var targetArea = showArea ? findArea(map, chest.areaId) : null;
-    var navigateToArea = targetArea ? function () {
-      pendingChestKey = chestEntryKey(chest);
-      selectArea(map, targetArea);
-    } : null;
-    if (navigateToArea) card.classList.add('has-area-link');
-    registerChestCard(interaction, chest, card, navigateToArea);
+    return link;
+  }
+
+  function mapStatsText(meta) {
+    var stats = statsFor(meta);
+    var parts = [];
+    if (stats.chests) parts.push(t('maps.chests') + ' ' + n(stats.chests));
+    if (stats.monsters) parts.push(t('maps.monsters') + ' ' + n(stats.monsters));
+    if (stats.fish) parts.push(t('maps.fish') + ' ' + n(stats.fish));
+    if (!parts.length) return t('maps.card.nothing');
+    return parts.join(', ');
+  }
+
+  function mapRow(meta) {
+    var module = ui();
+    var info = imageInfo(meta.map);
+    var media = module.el('span', { className: 'mp-row-media' });
+    if (info) media.appendChild(imageNode(info, mapName(meta.map), 'mp-row-image', 'card'));
+    else media.appendChild(mediaPlaceholder());
+    return module.el('a', {
+      className: 'mp-row', href: '#/maps/' + encodeURIComponent(meta.map.id),
+      'aria-label': t('maps.card.open', { name: mapName(meta.map) }) + '. ' + mapStatsText(meta)
+    }, [
+      media,
+      module.el('span', { className: 'mp-row-copy' }, [
+        module.el('span', { className: 'mp-row-name' }, mapName(meta.map)),
+        mapStatsNodes(meta, 'mp-row-stats')
+      ]),
+      module.el('span', { className: 'mp-row-chev', 'aria-hidden': 'true' }, module.icon('chev', 18))
+    ]);
+  }
+
+  function placeRow(map, area, query) {
+    var module = ui();
+    var info = areaImageInfo(map, area);
+    var media = module.el('span', { className: 'mp-place-media' });
+    if (info) media.appendChild(imageNode(info, areaDisplayName(area), 'mp-place-image', 'card'));
+    else media.appendChild(mediaPlaceholder());
+    return module.el('a', {
+      className: 'mp-place-row',
+      href: '#/maps/' + encodeURIComponent(map.id) + '/' + encodeURIComponent(area.id)
+    }, [
+      media,
+      module.el('span', { className: 'mp-place-copy' }, [
+        module.el('span', { className: 'mp-place-name' }, highlight(areaDisplayName(area), query)),
+        module.el('span', { className: 'mp-place-map' }, [module.icon('map', 12), t('maps.place.inMap', { map: mapName(map) })])
+      ]),
+      module.el('span', { className: 'mp-row-chev', 'aria-hidden': 'true' }, module.icon('chev', 18))
+    ]);
+  }
+
+  function filterCounts(meta) {
+    var counts = { all: meta.size, chests: 0, monsters: 0, fishing: 0, areas: 0 };
+    meta.forEach(function (entry) {
+      if (entry.chests.length) counts.chests += 1;
+      if (entry.monsters.length) counts.monsters += 1;
+      if (entry.fishSpecies.length) counts.fishing += 1;
+      if (entry.areas.length) counts.areas += 1;
+    });
+    return counts;
+  }
+
+  function filterDefinitions(counts) {
+    return [
+      { id: null, label: t('maps.filter.all'), count: counts.all },
+      { id: 'chests', label: t('maps.filter.chests'), count: counts.chests, icon: 'bag' },
+      { id: 'monsters', label: t('maps.filter.monsters'), count: counts.monsters, icon: 'sword' },
+      { id: 'fishing', label: t('maps.filter.fishing'), count: counts.fishing, icon: 'fish' },
+      { id: 'areas', label: t('maps.filter.areas'), count: counts.areas, icon: 'layers' }
+    ];
+  }
+
+  function mapPassesFilters(entry, filters) {
+    if (filters.has('chests') && !entry.chests.length) return false;
+    if (filters.has('monsters') && !entry.monsters.length) return false;
+    if (filters.has('fishing') && !entry.fishSpecies.length) return false;
+    if (filters.has('areas') && !entry.areas.length) return false;
+    return true;
+  }
+
+  function compareNames(a, b) {
+    return mapName(a).localeCompare(mapName(b), GUIDE.i18n.getLocale());
+  }
+
+  function sortedMaps(maps, sort, meta) {
+    if (sort === 'name') return maps.slice().sort(compareNames);
+    if (sort === 'chests') {
+      return maps.slice().sort(function (a, b) {
+        var diff = (meta.get(String(b.id)).chests.length || 0) - (meta.get(String(a.id)).chests.length || 0);
+        return diff || compareNames(a, b);
+      });
+    }
+    return GUIDE.mapsLogic.sortMaps(maps.slice(), 'id');
+  }
+
+  function searchField(placeholder, onInput, className) {
+    var module = ui();
+    var input = module.el('input', {
+      type: 'search', className: 'mp-search-input ' + (className || ''),
+      placeholder: placeholder, 'aria-label': t('maps.search'), onInput: onInput
+    });
+    return module.el('label', { className: 'mp-search' }, [
+      module.icon('search', 18), input,
+      module.el('button', {
+        type: 'button', className: 'mp-search-clear', 'aria-label': t('maps.clear'),
+        onClick: function () { input.value = ''; onInput(); input.focus(); }
+      }, module.icon('x', 15))
+    ]);
+  }
+
+  function sortControl(value, onChange, className) {
+    return ui().combobox({
+      className: 'mp-sort ' + (className || ''),
+      label: t('maps.sort'),
+      icon: 'sliders',
+      value: value,
+      highlight: false,
+      searchPlaceholder: t('maps.sort'),
+      searchLabel: t('maps.sort'),
+      emptyTitle: t('maps.sort'),
+      options: [
+        { value: 'story', label: t('maps.sort.story') },
+        { value: 'name', label: t('maps.sort.name') },
+        { value: 'chests', label: t('maps.sort.chests') }
+      ],
+      onChange: onChange
+    });
+  }
+
+  function filterSheet(options) {
+    var module = ui();
+    var draft = new Set(options.filters);
+    var draftSort = options.sort;
+    var counts = options.counts;
+    var checks = new Map();
+    var content = module.el('div', { className: 'mp-filter-sheet' });
+    content.appendChild(module.el('p', { className: 'mp-sheet-lede' }, t('maps.filters.lede')));
+    var group = module.el('div', { className: 'mp-check-list', role: 'group', 'aria-label': t('maps.filters.lede') });
+    ['chests', 'monsters', 'fishing', 'areas'].forEach(function (id) {
+      var input = module.el('input', { type: 'checkbox', checked: draft.has(id) });
+      var label = module.el('label', { className: 'mp-check' }, [
+        input,
+        module.el('span', { className: 'mp-check-mark', 'aria-hidden': 'true' }, module.icon('check', 15)),
+        module.el('span', { className: 'mp-check-copy' }, module.el('strong', {}, t('maps.filter.' + id))),
+        module.el('span', { className: 'mp-check-count' }, t('maps.filter.mapCount', { n: n(counts[id]) }))
+      ]);
+      input.addEventListener('change', function () {
+        if (input.checked) draft.add(id); else draft.delete(id);
+        update();
+      });
+      checks.set(id, input);
+      group.appendChild(label);
+    });
+    content.appendChild(group);
+    content.appendChild(module.el('h3', { className: 'mp-sheet-label' }, t('maps.sort')));
+    var seg = module.segmented({
+      className: 'mp-sort-sheet',
+      label: t('maps.sort'),
+      value: draftSort,
+      options: [
+        { value: 'story', label: t('maps.sort.story') },
+        { value: 'name', label: t('maps.sort.name') },
+        { value: 'chests', label: t('maps.sort.chests') }
+      ],
+      onChange: function (value) { draftSort = value; update(); }
+    });
+    content.appendChild(seg);
+    var cta = module.el('button', { type: 'button', className: 'mp-cta' });
+    content.appendChild(cta);
+    var reset = module.el('button', { type: 'button', className: 'sheet-action', onClick: function () {
+      draft.clear();
+      draftSort = 'story';
+      checks.forEach(function (input) { input.checked = false; });
+      seg.setValue('story');
+      update();
+    } }, t('maps.filters.reset'));
+
+    function draftCount() {
+      var total = 0;
+      options.meta.forEach(function (entry) { if (mapPassesFilters(entry, draft)) total += 1; });
+      return total;
+    }
+    function update() {
+      var total = draftCount();
+      cta.textContent = t('maps.filters.showN', { n: n(total) });
+    }
+    update();
+    cta.addEventListener('click', function () {
+      options.filters.clear();
+      draft.forEach(function (id) { options.filters.add(id); });
+      options.setSort(draftSort);
+      if (handle) handle.close();
+    });
+    var handle = module.sheet({
+      title: t('maps.filters'), content: content, action: reset, panelClass: 'mp-filter-sheet-panel'
+    });
+  }
+
+
+  function list(context) {
+    var module = ui();
+    var store = context.store;
+    var maps = store.mapIndexes.maps.slice();
+    var node = module.el('div', { className: 'mp-page' + (isMobile() ? ' mp-mobile' : '') });
+    if (!maps.length) {
+      node.appendChild(module.el('h1', { className: 'mp-title' }, t('maps.title')));
+      node.appendChild(module.emptyState('notFound', t('maps.empty.noData')));
+      return { node: node, title: t('maps.title') };
+    }
+    var meta = buildMeta(store);
+    var mobile = isMobile();
+    var counts = filterCounts(meta);
+    var defs = filterDefinitions(counts);
+    var state = { query: '', filters: new Set(), sort: 'story', view: 'grid' };
+    var results = module.el('div', { className: 'mp-results' });
+    var filterHost = module.el('div', { className: 'mp-chips', role: 'group', 'aria-label': t('maps.filter.label') });
+    var filterButtons = new Map();
+    var filterBadge = module.el('span', { className: 'mp-filter-count' });
+    var countLabel = module.el('p', { className: 'mp-result-count' });
+    var sortHost = module.el('div', { className: 'mp-sort-host' });
+    var searchInput = null;
+
+    var head = module.el('header', { className: 'mp-head' }, mobile ? [
+      module.el('h1', { className: 'mp-title' }, t('maps.title')),
+      module.el('p', { className: 'mp-lede' }, t('maps.subtitle'))
+    ] : [
+      module.el('div', { className: 'mp-head-copy' }, [
+        module.el('p', { className: 'mp-eyebrow' }, t('maps.eyebrow')),
+        module.el('h1', { className: 'mp-title' }, t('maps.title')),
+        module.el('p', { className: 'mp-lede' }, t('maps.subtitle'))
+      ]),
+      module.el('div', { className: 'mp-summary' }, [
+        module.el('div', { className: 'mp-summary-item' }, [module.el('strong', {}, n(maps.length)), module.el('span', {}, t('maps.stats.maps'))]),
+        module.el('div', { className: 'mp-summary-item' }, [module.el('strong', {}, n(Array.from(meta.values()).reduce(function (sum, entry) { return sum + entry.areas.length; }, 0))), module.el('span', {}, t('maps.stats.areas'))]),
+        module.el('div', { className: 'mp-summary-item' }, [module.el('strong', {}, n(Array.from(meta.values()).reduce(function (sum, entry) { return sum + entry.chests.length; }, 0))), module.el('span', {}, t('maps.stats.chests'))])
+      ])
+    ]);
+    node.appendChild(head);
+
+    var search = searchField(mobile ? t('maps.search.mobile') : t('maps.search.placeholder'), function () {
+      state.query = searchInput ? searchInput.value : '';
+      render();
+    });
+    searchInput = search.querySelector('input');
+    searchInput.value = state.query;
+    var searchRow = module.el('div', { className: 'mp-search-row' }, [search]);
+    if (mobile) {
+      var filterButton = module.el('button', {
+        type: 'button', className: 'mp-filter-button', 'aria-haspopup': 'dialog',
+        onClick: function () {
+          filterSheet({
+            filters: state.filters, sort: state.sort, counts: counts, meta: meta,
+            setSort: function (value) { state.sort = value; syncSort(); render(); }
+          });
+        }
+      }, [module.icon('sliders', 17), module.el('span', {}, t('maps.filters')), filterBadge]);
+      searchRow.appendChild(filterButton);
+      node.appendChild(searchRow);
+    }
+
+    defs.forEach(function (def) {
+      var button = module.el('button', {
+        type: 'button', className: 'mp-chip' + (def.icon ? '' : ' mp-chip-all'),
+        'aria-pressed': String(def.id === null ? !state.filters.size : state.filters.has(def.id)),
+        onClick: function () {
+          if (def.id === null) state.filters.clear();
+          else if (state.filters.has(def.id)) state.filters.delete(def.id);
+          else state.filters.add(def.id);
+          syncChips();
+          render();
+        }
+      }, [
+        def.icon ? module.icon(def.icon, 14) : null,
+        module.el('span', {}, def.label),
+        module.el('span', { className: 'mp-chip-count' }, n(def.count))
+      ]);
+      filterButtons.set(def.id === null ? 'all' : def.id, button);
+      filterHost.appendChild(button);
+    });
+    node.appendChild(filterHost);
+
+    if (mobile) {
+      var tools = module.el('div', { className: 'mp-mobile-tools' }, [
+        countLabel,
+        sortHost
+      ]);
+      node.appendChild(tools);
+    } else {
+      var view = module.segmented({
+        className: 'mp-view',
+        label: t('maps.view.label'),
+        value: state.view,
+        options: [
+          { value: 'grid', label: t('maps.view.grid'), icon: 'grid', iconSize: 14 },
+          { value: 'list', label: t('maps.view.list'), icon: 'list', iconSize: 14 }
+        ],
+        onChange: function (value) { state.view = value; render(); }
+      });
+      var toolbar = module.el('div', { className: 'mp-toolbar' }, [
+        module.el('div', { className: 'mp-toolbar-chips' }, filterHost),
+        module.el('div', { className: 'mp-toolbar-end' }, [view, sortHost])
+      ]);
+      node.appendChild(module.el('div', { className: 'mp-filterbar' }, [searchRow, toolbar]));
+    }
+    node.appendChild(results);
+
+    function syncChips() {
+      filterButtons.forEach(function (button, id) {
+        var active = id === 'all' ? !state.filters.size : state.filters.has(id);
+        button.classList.toggle('is-active', active);
+        button.setAttribute('aria-pressed', String(active));
+      });
+      filterBadge.textContent = String(state.filters.size);
+      filterBadge.hidden = !state.filters.size;
+      if (mobile) countLabel.textContent = GUIDE.i18n.plural('maps.count', filteredMaps().length, { count: n(filteredMaps().length) });
+    }
+
+    function syncSort() {
+      sortHost.replaceChildren(sortControl(state.sort, function (value) { state.sort = value; render(); }));
+    }
+
+    function filteredMaps() {
+      var filtered = [];
+      maps.forEach(function (map) {
+        var entry = meta.get(String(map.id));
+        if (entry && mapPassesFilters(entry, state.filters)) filtered.push(map);
+      });
+      return sortedMaps(filtered, state.sort, meta);
+    }
+
+    function matchesMap(map, query) {
+      var folded = query.toLocaleLowerCase();
+      return mapName(map).toLocaleLowerCase().indexOf(folded) !== -1 || String(map.id).toLocaleLowerCase().indexOf(folded) !== -1;
+    }
+
+    function matchingPlaces(filtered, query) {
+      var folded = query.toLocaleLowerCase();
+      var places = [];
+      filtered.forEach(function (map) {
+        childAreas(map).forEach(function (area) {
+          var name = areaDisplayName(area);
+          if (name.toLocaleLowerCase().indexOf(folded) !== -1 || String(area.id).toLocaleLowerCase().indexOf(folded) !== -1 || areaLabel(area).toLocaleLowerCase().indexOf(folded) !== -1) {
+            places.push({ map: map, area: area });
+          }
+        });
+      });
+      return places;
+    }
+
+    function groupLabel(text, total, className) {
+      return module.el('div', { className: 'mp-group-label ' + (className || '') }, [
+        module.el('span', {}, text),
+        module.el('span', { className: 'mp-group-count' }, n(total))
+      ]);
+    }
+
+    function render() {
+      var filtered = filteredMaps();
+      var query = state.query.trim();
+      var mapResults = filtered;
+      var places = [];
+      if (query) {
+        mapResults = filtered.filter(function (map) { return matchesMap(map, query); });
+        places = matchingPlaces(filtered, query);
+      }
+      syncChips();
+      syncSort();
+      if (mobile) countLabel.textContent = GUIDE.i18n.plural('maps.count', mapResults.length, { count: n(mapResults.length) });
+      results.replaceChildren();
+      if (!query && !mapResults.length) {
+        var clear = module.el('button', { type: 'button', className: 'mp-empty-clear', onClick: function () {
+          state.filters.clear(); render();
+        } }, t('maps.clear'));
+        results.appendChild(module.el('div', { className: 'mp-empty' }, [
+          module.icon('map', 30),
+          module.el('strong', {}, t('maps.empty.noMatch')),
+          clear
+        ]));
+        return;
+      }
+      if (query && !mapResults.length && !places.length) {
+        var clearSearch = module.el('button', { type: 'button', className: 'mp-empty-clear', onClick: function () {
+          state.query = ''; if (searchInput) searchInput.value = ''; render(); if (searchInput) searchInput.focus();
+        } }, t('maps.clear'));
+        results.appendChild(module.el('div', { className: 'mp-empty' }, [
+          module.icon('moon', 30),
+          module.el('strong', {}, t('maps.empty.noMatch')),
+          clearSearch
+        ]));
+        return;
+      }
+      if (!mapResults.length && !places.length) {
+        results.appendChild(module.el('div', { className: 'mp-empty' }, [module.icon('map', 30), module.el('strong', {}, t('maps.empty.noMatch'))]));
+        return;
+      }
+      if (query && !mapResults.length && places.length) {
+        results.appendChild(module.el('p', { className: 'mp-no-map' }, GUIDE.i18n.plural('maps.noMapNamed', places.length, { query: query, n: n(places.length) })));
+      }
+      var mapsSection = module.el('section', { className: 'mp-group' });
+      if (query) mapsSection.appendChild(groupLabel(t('maps.group.maps'), mapResults.length));
+      if (mapResults.length) {
+        if (mobile || state.view === 'grid') {
+          mapsSection.appendChild(module.el('div', { className: 'mp-grid' }, mapResults.map(function (map) { return mapCard(meta.get(String(map.id))); })));
+        } else {
+          mapsSection.appendChild(module.el('div', { className: 'mp-list' }, mapResults.map(function (map) { return mapRow(meta.get(String(map.id))); })));
+        }
+      }
+      var placesSection = null;
+      if (query && places.length) {
+        placesSection = module.el('section', { className: 'mp-group mp-places-group' }, [
+          groupLabel(t('maps.group.places'), places.length),
+          module.el('div', { className: 'mp-place-list' }, places.map(function (entry) {
+            return placeRow(entry.map, entry.area, query);
+          }))
+        ]);
+      }
+      if (query && mobile && placesSection) results.appendChild(placesSection);
+      if (mapResults.length) results.appendChild(mapsSection);
+      if (query && !mobile && placesSection) results.appendChild(placesSection);
+    }
+
+    syncSort();
+    render();
+    return { node: node, title: t('maps.title') };
+  }
+
+  function dataNotesSection(map, store, areaId) {
+    var module = ui();
+    var notes = [];
+    (map.warnings || []).forEach(function (warning) { notes.push(t('maps.dataNotes.mapWarning', { warning: String(warning) })); });
+    (store.mapIndexes.unmatchedPlaces || []).forEach(function (room) { notes.push(t('maps.dataNotes.unmatchedPlace', { room: room })); });
+    (store.chestIndexes.unmatchedRooms || []).forEach(function (room) { notes.push(t('maps.dataNotes.unmatchedChestRoom', { room: room })); });
+    var chests = mapChestsForArea(store.chestIndexes.chestsByMap.get(String(map.id)) || [], areaId);
+    chests.forEach(function (chest) {
+      if (!chest.position || typeof chest.position.x !== 'number' || typeof chest.position.y !== 'number') {
+        notes.push(t('maps.dataNotes.chestWithoutPosition', { key: chestEntryKey(chest) }));
+      }
+    });
+    if (store.data.chests && store.data.chests.status === 'partial') notes.push(t('maps.dataNotes.chestsPartial'));
+    var content = notes.length
+      ? module.el('ul', { className: 'md-note-list' }, notes.map(function (note) { return module.el('li', {}, note); }))
+      : module.el('p', {}, t('maps.dataNotes.none'));
+    return module.el('details', { className: 'md-notes' }, [module.el('summary', {}, t('maps.dataNotes')), content]);
+  }
+
+  function detail(map, context, areaId) {
+    var module = ui();
+    var store = context.store;
+    var mobile = isMobile();
+    if (!map) return notFound();
+    var selection = areaSelection(map, areaId);
+    if (!selection.valid) return notFound();
+    var selectedArea = selection.area;
+    var meta = buildMeta(store).get(String(map.id));
+    if (!meta) return notFound();
+    var data = currentMeta(meta, selectedArea);
+    var allChests = data.chests;
+    var numbers = chestNumberMap(allChests);
+    var info = areaImageInfo(map, selectedArea);
+    var title = detailTitle(map, selectedArea);
+    var state = {
+      tab: 'chests', selectedChestKey: null, openChestKey: null,
+      monsterScope: selectedArea ? 'area' : 'map', fishExpanded: false, galleryExpanded: false,
+      overlayEnabled: overlayEnabled()
+    };
+    var interaction = {
+      viewer: null, cards: new Map(), visibleChests: allChests, selectedKey: null, overlayToggle: null,
+      highlightCard: function (key, active) {
+        var card = this.cards.get(key);
+        if (card && card.root) card.root.classList.toggle('is-highlighted', !!active);
+      },
+      highlightPin: function (key, active) {
+        if (this.viewer) this.viewer.highlightMarker(key, active);
+      },
+      setMarkers: function (chests) {
+        if (!this.viewer) return;
+        this.visibleChests = chests;
+        this.viewer.setMarkers(this.markerList(chests));
+        if (state.selectedChestKey !== null) this.viewer.setSelectedMarker(state.selectedChestKey);
+      },
+      markerList: function (chests) {
+        var roomSize = overlayRoomSize(map, allChests);
+        if (!info || !roomSize || !GUIDE.chestsLogic.canOverlay(info, roomSize)) return [];
+        return (chests || []).map(function (chest) {
+          var position = GUIDE.chestsLogic.markerPosition(chest, roomSize);
+          if (!position) return null;
+          var number = numbers.get(chestEntryKey(chest)) || chestNumber(chest, allChests);
+          return {
+            key: chestEntryKey(chest), number: number, leftPct: position.leftPct, topPct: position.topPct,
+            locked: chestUnlockType(chest) === 'enemies', label: pinLabel(chest, number)
+          };
+        }).filter(Boolean);
+      },
+      setSelected: function (key) {
+        state.selectedChestKey = key;
+        this.selectedKey = key;
+        if (this.viewer) this.viewer.setSelectedMarker(key);
+        this.applyCards();
+      },
+      applyCards: function () {
+        var self = this;
+        this.cards.forEach(function (card, cardKey) {
+          var selected = state.selectedChestKey !== null && String(cardKey) === String(state.selectedChestKey);
+          var open = state.openChestKey !== null && String(cardKey) === String(state.openChestKey);
+          card.root.classList.toggle('is-selected', selected);
+          card.root.classList.toggle('is-open', open && !mobile);
+          card.head.setAttribute('aria-expanded', String(open && !mobile));
+          if (card.panel) card.panel.hidden = !(open && !mobile);
+          if (card.chevron) card.chevron.classList.toggle('is-open', open && !mobile);
+        });
+      },
+      openChest: function (key, fromPin) {
+        this.setSelected(key);
+        state.openChestKey = key;
+        this.applyCards();
+        if (mobile) {
+          var chest = allChests.find(function (entry) { return chestEntryKey(entry) === String(key); });
+          if (chest) openChestSheet(chest, numbers.get(String(key)) || chestNumber(chest, allChests));
+          return;
+        }
+        if (this.viewer && fromPin) this.viewer.panToMarker(key);
+        var card = this.cards.get(key);
+        if (card) revealTarget(card.root, 'md-pulse');
+      }
+    };
+
+    var node = module.el('article', { className: 'md-page' + (mobile ? ' md-mobile' : '') });
+    if (mobile) node.appendChild(mobileTopBar(title));
+    else node.appendChild(module.el('a', { className: 'md-back', href: '#/maps', 'aria-label': t('maps.back') }, [module.icon('chev', 17), module.el('span', {}, t('nav.maps'))]));
+
+    var headerStats = module.el('div', { className: 'md-header-stats' }, [
+      statBlock('bag', data.chests.length, t('maps.chests'), 'is-chest'),
+      statBlock('sword', data.monsters.length, t('maps.monsters'), 'is-monster'),
+      statBlock('fish', data.fishSpecies.length, t('maps.fish'), 'is-fish')
+    ]);
+    var header = module.el('header', { className: 'md-header' }, [
+      module.el('div', { className: 'md-header-copy' }, [
+        module.el('p', { className: 'md-eyebrow' }, selectedArea ? t('maps.detail.areaEyebrow', { map: mapName(map) }) : (map.group ? t('maps.detail.mainPlusAreas', { n: n(childAreas(map).length) }) : t('maps.detail.single'))),
+        module.el('h1', { className: 'md-title' }, mapName(map)),
+        headerStats
+      ])
+    ]);
+    node.appendChild(header);
+
+    if (!mobile && map.group && childAreas(map).length) {
+      node.appendChild(areaSwitcher(map, selectedArea, mobile, meta));
+    }
+    if (mobile) {
+      var areaButton = null;
+      if (map.group && childAreas(map).length) {
+        areaButton = module.el('button', {
+          type: 'button', className: 'md-area-button', 'aria-haspopup': 'dialog',
+          onClick: function () { openAreaSheet(map, selectedArea, meta); }
+        }, [
+          module.icon('layers', 17),
+          module.el('span', { className: 'md-area-button-copy' }, [
+            module.el('strong', {}, selectedArea ? areaDisplayName(selectedArea) : t('maps.area.main')),
+            module.el('small', {}, t('maps.area.toChoose', { n: n(childAreas(map).length + 1) }))
+          ]),
+          module.icon('chevDown', 16)
+        ]);
+        node.appendChild(module.el('div', { className: 'md-mobile-area-row' }, areaButton));
+      }
+    }
+
+    var viewerPanel = createViewer(map, selectedArea, info, data, allChests, numbers, state, interaction, mobile);
+    var panel = tabsPanel(map, store, selectedArea, data, meta, allChests, numbers, state, interaction, mobile);
+    if (mobile) {
+      node.appendChild(viewerPanel.node);
+      node.appendChild(panel.node);
+    } else {
+      node.appendChild(module.el('div', { className: 'md-grid' }, [viewerPanel.node, panel.node]));
+    }
+
+    if (!mobile && meta.areas.length) node.appendChild(areasGallery(map, store, meta, selectedArea, state));
+    node.appendChild(dataNotesSection(map, store, selectedArea ? selectedArea.id : null));
+    interaction.applyCards();
+    revealPending(interaction);
+    return { node: node, title: title };
+  }
+
+  function notFound() {
+    var module = ui();
+    return {
+      node: module.el('div', { className: 'md-page md-notfound' }, [
+        module.el('a', { className: 'md-back', href: '#/maps', 'aria-label': t('maps.back') }, [module.icon('chev', 17), module.el('span', {}, t('nav.maps'))]),
+        module.el('h1', { className: 'md-title' }, t('maps.notFound')),
+        module.emptyState('notFound', t('maps.notFound')),
+        module.link('#/maps', t('maps.back'), 'back-link')
+      ]),
+      title: t('maps.notFound')
+    };
+  }
+
+  function mobileTopBar(title) {
+    var module = ui();
+    var share = null;
+    if (root.navigator && typeof root.navigator.share === 'function') {
+      share = module.el('button', {
+        type: 'button', className: 'md-top-action', 'aria-label': t('maps.share'),
+        onClick: function () {
+          root.navigator.share({ title: title, url: root.location.href }).catch(function () { /* Sharing may be cancelled. */ });
+        }
+      }, module.icon('share', 19));
+    }
+    return module.el('div', { className: 'md-topbar' }, [
+      module.el('a', { className: 'md-top-action md-top-back', href: '#/maps', 'aria-label': t('maps.back') }, module.icon('chev', 20)),
+      module.el('span', { className: 'md-topbar-title' }, t('maps.title')),
+      share || module.el('span', { className: 'md-top-action md-top-action-empty', 'aria-hidden': 'true' })
+    ]);
+  }
+
+  function areaSwitcher(map, selectedArea, mobile, meta) {
+    var module = ui();
+    var choices = [{ area: null, label: t('maps.area.main') }].concat(childAreas(map).map(function (area) {
+      return { area: area, label: areaDisplayName(area) };
+    }));
+    var row = module.el('div', { className: 'md-area-row' });
+    if (choices.length <= 6) {
+      var tabs = [];
+      var tablist = module.el('div', { className: 'md-area-tabs', role: 'tablist', 'aria-label': t('maps.area.label') });
+      choices.forEach(function (choice, index) {
+        var selected = choice.area ? selectedArea && String(choice.area.id) === String(selectedArea.id) : !selectedArea;
+        var tab = module.el('button', {
+          type: 'button', className: 'md-area-tab', role: 'tab', 'aria-selected': String(!!selected),
+          tabindex: selected ? '0' : '-1', onClick: function () { selectArea(map, choice.area); }
+        }, choice.label);
+        tab.addEventListener('keydown', function (event) {
+          var next = null;
+          if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
+          else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
+          else if (event.key === 'Home') next = 0;
+          else if (event.key === 'End') next = tabs.length - 1;
+          if (next === null) return;
+          event.preventDefault();
+          tabs[next].focus();
+          tabs[next].click();
+        });
+        tabs.push(tab);
+        tablist.appendChild(tab);
+      });
+      row.appendChild(tablist);
+    } else {
+      var combo = module.combobox({
+        className: 'md-area-combo',
+        label: t('maps.area.choose'),
+        icon: 'layers',
+        value: selectedArea ? selectedArea.id : 'main',
+        options: choices.map(function (choice) {
+          var entry = choice.area && meta ? meta.areaById.get(String(choice.area.id)) : null;
+          return {
+            value: choice.area ? choice.area.id : 'main',
+            label: choice.label,
+            meta: choice.area ? t('maps.area.areaMeta', {
+              chests: n(entry ? entry.chests.length : 0),
+              monsters: n(entry ? entry.monsterEntries.length : 0)
+            }) : t('maps.area.mainMeta')
+          };
+        }),
+        optionIcon: function (option) { return option.value === 'main' ? 'layers' : 'pin'; },
+        searchPlaceholder: t('maps.area.search'),
+        searchLabel: t('maps.area.choose'),
+        emptyTitle: t('maps.area.empty'),
+        onChange: function (value) {
+          if (value === 'main') selectArea(map, null);
+          else { var area = findArea(map, value); if (area) selectArea(map, area); }
+        }
+      });
+      row.appendChild(combo);
+    }
+    if (!mobile && selectedArea) row.appendChild(module.el('small', { className: 'md-area-note' }, t('maps.detail.areaNote')));
+    return module.el('div', { className: 'md-area-row-wrap' }, row);
+  }
+
+  function createViewer(map, selectedArea, info, data, allChests, numbers, state, interaction, mobile) {
+    var module = ui();
+    var wrap = module.el('div', { className: 'md-viewer-wrap' });
+    if (!info) {
+      wrap.appendChild(module.el('div', { className: 'md-viewer md-viewer-empty' }, [
+        module.icon('map', 34), module.el('strong', {}, t('maps.card.noImage')), module.el('span', {}, t('maps.image.missing'))
+      ]));
+      return { node: wrap };
+    }
+    var aspect = info.width && info.height ? info.width / info.height : 1.5;
+    var viewer = module.el('div', { className: 'md-viewer' });
+    viewer.style.aspectRatio = String(aspect);
+    wrap.appendChild(viewer);
+    var hasMarkers = data.chests.length > 0 && GUIDE.chestsLogic.canOverlay(info, overlayRoomSize(map, allChests));
+    var controller = GUIDE.mapViewer.create({
+      container: viewer,
+      image: info.previewPath,
+      fallbackImage: info.path,
+      width: info.width || 0,
+      height: info.height || 0,
+      alt: info.alt,
+      ariaLabel: t('maps.viewer.panArea'),
+      markers: interaction.markerList(allChests),
+      wheelZoom: 'modifier',
+      onMarkerClick: function (key) { interaction.openChest(key, true); },
+      onMarkerHover: function (key, active) { interaction.highlightCard(key, active); },
+      onImageError: function () {
+        viewer.replaceChildren(module.el('div', { className: 'md-viewer-empty' }, [
+          module.icon('map', 34), module.el('strong', {}, t('maps.card.noImage')), module.el('span', {}, t('maps.image.missing'))
+        ]));
+      }
+    });
+    interaction.viewer = controller;
+    controller.setMarkersVisible(state.overlayEnabled);
+    if (state.selectedChestKey !== null) controller.setSelectedMarker(state.selectedChestKey);
+
+    if (!mobile) {
+      var legend = module.el('div', { className: 'md-legend' });
+      if (hasMarkers) {
+        var toggle = module.el('button', {
+          type: 'button', className: 'md-legend-chip', 'aria-pressed': String(state.overlayEnabled),
+          onClick: function () {
+            state.overlayEnabled = !state.overlayEnabled;
+            toggle.setAttribute('aria-pressed', String(state.overlayEnabled));
+            controller.setMarkersVisible(state.overlayEnabled);
+            saveStorageValue(CHEST_OVERLAY_KEY, String(state.overlayEnabled));
+          }
+        }, [module.el('span', { className: 'md-legend-dot' }), module.el('span', {}, t('maps.legend.chest'))]);
+        interaction.overlayToggle = toggle;
+        legend.appendChild(toggle);
+        legend.appendChild(module.el('span', { className: 'md-legend-chip is-static' }, [module.el('span', { className: 'md-legend-dot is-lock' }), module.el('span', {}, t('maps.legend.enemyLock'))]));
+      } else if (data.chests.length) {
+        legend.appendChild(module.el('span', { className: 'md-legend-chip is-muted' }, t('maps.legend.noPositions')));
+      }
+      if (legend.childNodes.length) viewer.appendChild(legend);
+      var controls = module.el('div', { className: 'md-zoom', 'aria-label': t('maps.viewer.controls') }, [
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.zoomIn'), onClick: function () { controller.zoomIn(); } }, '+'),
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.zoomOut'), onClick: function () { controller.zoomOut(); } }, '−'),
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.fit'), onClick: function () { controller.fit(); } }, module.icon('target', 16))
+      ]);
+      viewer.appendChild(controls);
+      var full = module.el('button', {
+        type: 'button', className: 'md-fullscreen',
+        'aria-label': t('maps.viewer.title', { name: info.alt || mapName(map) }),
+        onClick: function () { openFullscreen(map, selectedArea, info, allChests, numbers, state, interaction, controller); }
+      }, [module.icon('expand', 15), module.el('span', {}, t('maps.viewer.fullscreen'))]);
+      viewer.appendChild(full);
+      viewer.appendChild(module.el('span', { className: 'md-viewer-caption' }, t('maps.image.caption', { name: selectedArea ? areaDisplayName(selectedArea) : mapName(map), width: n(info.width || 0), height: n(info.height || 0) })));
+      wrap.appendChild(module.el('p', { className: 'md-viewer-hint' }, [module.icon('target', 14), module.el('span', {}, t('maps.viewer.hint'))]));
+    } else {
+      var mobileControls = module.el('div', { className: 'md-zoom md-zoom-mobile' }, [
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.zoomIn'), onClick: function () { controller.zoomIn(); } }, '+'),
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.zoomOut'), onClick: function () { controller.zoomOut(); } }, '−'),
+        module.el('button', { type: 'button', className: 'md-zoom-button', 'aria-label': t('maps.viewer.fullscreen'), onClick: function () {
+          openFullscreen(map, selectedArea, info, allChests, numbers, state, interaction, controller);
+        } }, module.icon('expand', 17))
+      ]);
+      viewer.appendChild(mobileControls);
+    }
+    return { node: wrap };
+  }
+
+  function openFullscreen(map, selectedArea, info, allChests, numbers, state, interaction, inlineController) {
+    var module = ui();
+    var overlayEnabled = state.overlayEnabled;
+    var fullscreen = null;
+    var markers = allChests.map(function (chest) {
+      var roomSize = overlayRoomSize(map, allChests);
+      var position = roomSize ? GUIDE.chestsLogic.markerPosition(chest, roomSize) : null;
+      if (!position) return null;
+      var number = numbers.get(chestEntryKey(chest)) || chestNumber(chest, allChests);
+      return {
+        key: chestEntryKey(chest), number: number, leftPct: position.leftPct, topPct: position.topPct,
+        locked: chestUnlockType(chest) === 'enemies', label: pinLabel(chest, number)
+      };
+    }).filter(Boolean);
+    fullscreen = GUIDE.mapViewer.open({
+      title: selectedArea ? areaDisplayName(selectedArea) : mapName(map),
+      subtitle: selectedArea ? mapName(map) : '',
+      image: info.path,
+      width: info.width,
+      height: info.height,
+      alt: info.alt,
+      ariaLabel: t('maps.viewer.panArea'),
+      markers: markers,
+      selectedKey: state.selectedChestKey,
+      overlayEnabled: overlayEnabled,
+      onToggleOverlay: function (enabled) {
+        state.overlayEnabled = enabled;
+        saveStorageValue(CHEST_OVERLAY_KEY, String(enabled));
+        if (inlineController) inlineController.setMarkersVisible(enabled);
+        if (interaction.overlayToggle) interaction.overlayToggle.setAttribute('aria-pressed', String(enabled));
+      },
+      onMarkerSelect: function (key) {
+        if (fullscreen) fullscreen.close();
+        interaction.openChest(key, false);
+      }
+    });
+    return fullscreen;
+  }
+
+  function openChestSheet(chest, number) {
+    var module = ui();
+    var content = module.el('div', { className: 'md-chest-sheet' }, chestDetailContent(chest, number));
+    module.sheet({ title: chestTitle(chest), content: content, panelClass: 'md-chest-sheet-panel' });
+  }
+
+  function tabsPanel(map, store, selectedArea, data, meta, allChests, numbers, state, interaction, mobile) {
+    var module = ui();
+    var tabs = [
+      { id: 'chests', label: t('maps.chests'), count: data.chests.length },
+      { id: 'monsters', label: t('maps.monsters'), count: data.monsters.length },
+      { id: 'fish', label: t('maps.fish'), count: data.fishSpecies.length }
+    ];
+    var gatherEntries = GUIDE.mapsLogic.filterByArea(store.mapIndexes.gatherablesByMap.get(String(map.id)) || [], selectedArea ? selectedArea.id : null);
+    if (gatherEntries.length) tabs.push({ id: 'gatherables', label: t('maps.gather'), count: gatherEntries.length });
+    var tablist = module.el('div', { className: 'md-tabs', role: 'tablist', 'aria-label': t('maps.detail.tabs') });
+    var tabButtons = [];
+    var panels = {};
+    var host = module.el('div', { className: 'md-tab-panels' });
+    var root = module.el('div', { className: 'md-panel' + (mobile ? ' md-panel-mobile' : '') }, [tablist, host]);
+
+    function activeTab() {
+      if (!panels[state.tab]) state.tab = tabs[0].id;
+      return state.tab;
+    }
+    function selectTab(id, focus) {
+      state.tab = id;
+      tabButtons.forEach(function (button) {
+        var selected = button.__tabId === id;
+        button.setAttribute('aria-selected', String(selected));
+        button.setAttribute('tabindex', selected ? '0' : '-1');
+        button.classList.toggle('is-active', selected);
+        if (selected && focus) button.focus();
+      });
+      Object.keys(panels).forEach(function (panelId) { panels[panelId].hidden = panelId !== id; });
+    }
+
+    tabs.forEach(function (tab, index) {
+      var button = module.el('button', {
+        type: 'button', className: 'md-tab', role: 'tab', 'aria-selected': 'false', tabindex: '-1',
+        'aria-controls': 'md-tab-' + tab.id,
+        onClick: function () { selectTab(tab.id, false); }
+      }, [module.el('span', {}, tab.label), module.el('span', { className: 'md-tab-count' }, n(tab.count))]);
+      button.__tabId = tab.id;
+      button.addEventListener('keydown', function (event) {
+        var next = null;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % tabs.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + tabs.length) % tabs.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = tabs.length - 1;
+        if (next === null) return;
+        event.preventDefault();
+        selectTab(tabs[next].id, true);
+      });
+      tabButtons.push(button);
+      tablist.appendChild(button);
+    });
+
+    var chestPanel = chestTab(map, store, selectedArea, data, allChests, numbers, state, interaction, mobile);
+    panels.chests = module.el('div', { id: 'md-tab-chests', className: 'md-tab-panel', role: 'tabpanel' }, chestPanel.node);
+    host.appendChild(panels.chests);
+    var monsterPanel = monsterTab(map, store, selectedArea, data, meta, state, mobile);
+    panels.monsters = module.el('div', { id: 'md-tab-monsters', className: 'md-tab-panel', role: 'tabpanel', hidden: true }, monsterPanel.node);
+    host.appendChild(panels.monsters);
+    var fishPanel = fishTab(map, store, selectedArea, data, state, mobile);
+    panels.fish = module.el('div', { id: 'md-tab-fish', className: 'md-tab-panel', role: 'tabpanel', hidden: true }, fishPanel.node);
+    host.appendChild(panels.fish);
+    if (gatherEntries.length) {
+      panels.gatherables = module.el('div', { id: 'md-tab-gatherables', className: 'md-tab-panel', role: 'tabpanel', hidden: true }, gatherTab(map, store, selectedArea, gatherEntries));
+      host.appendChild(panels.gatherables);
+    }
+    selectTab(activeTab(), false);
+    return { node: root };
+  }
+
+  function chestTab(map, store, selectedArea, data, allChests, numbers, state, interaction, mobile) {
+    var module = ui();
+    var root = module.el('div', { className: 'md-chests' });
+    var dataset = store.data.chests;
+    if (!dataset || dataset.malformed || dataset.status === 'not_found') {
+      interaction.setMarkers([]);
+      root.appendChild(module.emptyState('notFound', t('maps.chests.unavailable')));
+      return { node: root };
+    }
+    var base = data.chests;
+    var filterState = { typeId: null, unlock: null, search: '' };
+    var listHost = module.el('div', { className: 'md-chest-list' });
+    if (data.chests.length > 5) {
+      root.appendChild(chestFilters(store, base, filterState, draw));
+    }
+    root.appendChild(listHost);
+    if (selectedArea && allChests.length > base.length) {
+      root.appendChild(module.el('a', { className: 'md-show-all', href: '#/maps/' + encodeURIComponent(map.id) }, t('maps.chest.showAll', { n: n(allChests.length) })));
+    }
+    root.appendChild(module.el('p', { className: 'md-marker-note' }, t('maps.chests.mapMarkerNote')));
+
+    function draw() {
+      var filtered = GUIDE.chestsLogic.filterChests(base, { typeId: filterState.typeId, onlyUnlockType: filterState.unlock, search: filterState.search });
+      if (state.selectedChestKey !== null && !filtered.some(function (chest) { return chestEntryKey(chest) === String(state.selectedChestKey); })) {
+        state.selectedChestKey = null;
+      }
+      interaction.cards.clear();
+      interaction.setMarkers(filtered);
+      if (!filtered.length) {
+        listHost.replaceChildren(module.emptyState(base.length ? 'noResults' : 'notFound', base.length ? t('empty.noResults') : (selectedArea ? t('maps.chests.emptyArea') : t('maps.chests.empty'))));
+        return;
+      }
+      var list = module.el('div', { className: 'md-chest-cards', role: 'list' });
+      filtered.forEach(function (chest) {
+        list.appendChild(chestCard(map, store, chest, numbers.get(chestEntryKey(chest)) || chestNumber(chest, allChests), selectedArea, state, interaction, mobile));
+      });
+      listHost.replaceChildren(list);
+      interaction.applyCards();
+    }
+    draw();
+    return { node: root };
+  }
+
+  function chestFilters(store, chests, filterState, onChange) {
+    var module = ui();
+    var form = module.el('form', { className: 'md-chest-filters', role: 'search', onSubmit: function (event) { event.preventDefault(); } });
+    var typeCounts = new Map();
+    chests.forEach(function (chest) { typeCounts.set(String(chest.type), (typeCounts.get(String(chest.type)) || 0) + 1); });
+    if (typeCounts.size > 1) {
+      var types = module.el('div', { className: 'md-type-chips', role: 'group', 'aria-label': t('maps.chests.filter.type') });
+      var buttons = [];
+      function addType(id, name, count) {
+        var button = module.el('button', {
+          type: 'button', className: 'md-type-chip', 'aria-pressed': String(filterState.typeId === id),
+          onClick: function () {
+            filterState.typeId = id;
+            buttons.forEach(function (entry) { entry.button.setAttribute('aria-pressed', String(entry.id === id)); });
+            onChange();
+          }
+        }, [module.el('span', {}, name), module.el('span', { className: 'md-type-count' }, n(count))]);
+        buttons.push({ id: id, button: button });
+        types.appendChild(button);
+      }
+      addType(null, t('common.all'), chests.length);
+      typeCounts.forEach(function (count, id) {
+        var type = store.chestIndexes.typesById.get(id) || { name: id };
+        addType(id, String(type.name || id), count);
+      });
+      form.appendChild(types);
+    }
+    var unlock = module.el('select', {
+      className: 'md-unlock-select', 'aria-label': t('maps.chests.filter.unlock.label'),
+      onChange: function () { filterState.unlock = unlock.value || null; onChange(); }
+    }, [
+      module.el('option', { value: '' }, t('maps.chests.filter.unlock.any')),
+      module.el('option', { value: 'none' }, t('maps.chests.filter.unlock.free')),
+      module.el('option', { value: 'enemies' }, t('maps.chests.filter.unlock.enemies')),
+      module.el('option', { value: 'key' }, t('maps.chests.filter.unlock.key')),
+      module.el('option', { value: 'other' }, t('maps.chests.filter.unlock.other'))
+    ]);
+    var search = module.el('input', {
+      type: 'search', className: 'md-chest-search', placeholder: t('maps.chests.filter.search'),
+      'aria-label': t('maps.chests.filter.search'),
+      onInput: function () { filterState.search = search.value; onChange(); }
+    });
+    form.appendChild(module.el('div', { className: 'md-filter-row' }, [unlock, search]));
+    return form;
+  }
+
+  function chestCard(map, store, chest, number, selectedArea, state, interaction, mobile) {
+    var module = ui();
+    var key = chestEntryKey(chest);
+    var status = chestStatus(chest);
+    var summary = summaryCounts(chest);
+    var panelId = 'chest-panel-' + key.replace(/[^A-Za-z0-9_-]/g, '-');
+    var card = module.el('article', { id: chestCardId(chest), className: 'md-chest', role: 'listitem', tabindex: '-1' });
+    var badge = module.el('span', { className: 'md-chest-badge', 'aria-hidden': 'true' }, number);
+    var title = module.el('div', { className: 'md-chest-title-row' }, [
+      module.el('span', { className: 'md-chest-title' }, chestTitle(chest)),
+      !selectedArea && map.group ? chestAreaChip(map, chest) : null
+    ]);
+    var statusLine = module.el('div', { className: 'md-chest-status' }, [
+      status.locked ? module.icon('lock', 11) : module.icon('check', 11),
+      module.el('span', {}, status.text),
+      module.el('span', { className: 'md-dot', 'aria-hidden': 'true' }, '·'),
+      module.el('span', {}, summary.items.length + summary.extras.length ? GUIDE.i18n.plural('maps.chest.rewards', summary.items.length + summary.extras.length, { count: n(summary.items.length + summary.extras.length) }) : t('maps.chest.emptyShort'))
+    ]);
+    var confidence = confidenceBadge(chest);
+    var head = module.el('button', {
+      type: 'button', className: 'md-chest-head', 'aria-expanded': 'false', 'aria-controls': panelId,
+      onClick: function () {
+        interaction.setSelected(key);
+        state.openChestKey = state.openChestKey === key ? null : key;
+        interaction.applyCards();
+        if (mobile) {
+          openChestSheet(chest, number);
+          return;
+        }
+        if (state.openChestKey === key) revealTarget(card, 'md-pulse');
+      }
+    }, [
+      badge,
+      module.el('span', { className: 'md-chest-copy' }, [title, statusLine]),
+      confidence,
+      module.el('span', { className: 'md-chest-chev', 'aria-hidden': 'true' }, module.icon('chevDown', 17))
+    ]);
+    var panel = module.el('div', { id: panelId, className: 'md-chest-panel', hidden: true }, chestDetailContent(chest, number));
+    card.appendChild(head);
+    card.appendChild(panel);
+    card.addEventListener('pointerenter', function () { interaction.highlightPin(key, true); });
+    card.addEventListener('pointerleave', function () { interaction.highlightPin(key, false); });
+    card.addEventListener('focusin', function () { interaction.highlightPin(key, true); });
+    card.addEventListener('focusout', function (event) {
+      if (!event.relatedTarget || !card.contains(event.relatedTarget)) interaction.highlightPin(key, false);
+    });
+    interaction.cards.set(key, { root: card, head: head, panel: panel, chevron: card.querySelector('.md-chest-chev') });
     return card;
   }
 
-  function chestsSection(map, store, areaId, interaction) {
-    var ui = GUIDE.ui;
-    var all = store.chestIndexes.chestsByMap.get(String(map.id)) || [];
-    var base = mapChestsForArea(all, areaId);
-    var dataset = store.data.chests;
-    var available = dataset && !dataset.malformed && dataset.status !== 'not_found';
-    var heading = ui.heading(2, GUIDE.i18n.plural('maps.chests.count', base.length, { count: GUIDE.i18n.n(base.length) }));
-    var section = ui.el('section', { className: 'panel chests-section', 'aria-label': t('maps.chests') });
-    var language = GUIDE.i18n.getLocale();
-    section.appendChild(ui.el('header', { className: 'chests-section-header' }, [
-      heading,
-      ui.el('small', { className: 'chests-section-note' }, t('maps.chests.mapMarkerNote'))
-    ]));
-    if (!available) {
-      interaction.setVisible([]);
-      section.appendChild(ui.emptyState('notFound', t('maps.chests.unavailable')));
-      return section;
-    }
-    if (!base.length) {
-      interaction.setVisible([]);
-      section.appendChild(ui.emptyState('notFound', areaId ? t('maps.chests.emptyArea') : t('maps.chests.empty')));
-      return section;
-    }
+  function chestAreaChip(map, chest) {
+    if (!map.group || chest.areaId === null || chest.areaId === undefined) return null;
+    var area = findArea(map, chest.areaId);
+    var label = area && !area.isParent ? areaDisplayName(area) : chest.areaLabel;
+    if (!label || (area && area.isParent)) return null;
+    return ui().el('span', {
+      className: 'md-chest-area',
+      'aria-label': t('maps.chests.areaChipLabel', { area: label })
+    }, t('maps.chests.areaChip', { area: label }));
+  }
 
-    var selectedType = null;
-    var typeButtons = [];
-    var unlock = null;
-    var host = ui.el('div', { className: 'chest-list-host' });
-    var search = null;
-    if (base.length > 5) {
-      var typeCounts = new Map();
-      base.forEach(function (chest) { typeCounts.set(String(chest.type), (typeCounts.get(String(chest.type)) || 0) + 1); });
-      var typeGroup = ui.el('fieldset', { className: 'chest-type-filters' }, ui.el('legend', {}, t('maps.chests.filter.type')));
-      function addTypeButton(typeId, type, count, label) {
-        var button = ui.button('', function () { selectedType = typeId; draw(); }, { className: 'chest-filter-chip', 'aria-pressed': String(selectedType === typeId) });
-        if (type && type.icon) button.appendChild(directImage(type.icon, '', 24, 'chest-filter-icon'));
-        button.appendChild(ui.el('span', {}, label));
-        button.appendChild(ui.badge(GUIDE.i18n.n(count), 'count'));
-        typeButtons.push({ id: typeId, button: button });
-        typeGroup.appendChild(button);
+  function chestDetailContent(chest, number) {
+    var module = ui();
+    var store = GUIDE.app.store;
+    var status = chestStatus(chest);
+    var summary = summaryCounts(chest);
+    var content = module.el('div', { className: 'md-chest-detail' });
+    if (status.locked) content.classList.add('is-locked');
+    content.appendChild(module.el('p', { className: 'md-chest-detail-status' }, [module.icon(status.locked ? 'lock' : 'check', 14), module.el('span', {}, status.text)]));
+    var openBlock = module.el('section', { className: 'md-chest-block' }, [module.el('h4', {}, t('maps.chest.toOpen'))]);
+    if (chestUnlockType(chest) === 'enemies') {
+      openBlock.appendChild(module.el('p', {}, t('maps.chest.defeatEnemies')));
+      var enemyIds = chest.unlock && chest.unlock.details && chest.unlock.details.enemyObjects || [];
+      if (enemyIds.length) {
+        openBlock.appendChild(module.el('div', { className: 'md-enemy-chips' }, enemyIds.map(function (id) {
+          var monster = store && store.monsters.get(String(id));
+          var name = monster ? String(monster.name) : t('common.unknown');
+          return module.el('span', { className: 'md-enemy-chip' }, [
+            monster && monster.icon ? directImage(monster.icon, '', 22, 'md-enemy-icon') : null,
+            module.el('span', {}, name)
+          ]);
+        })));
       }
-      addTypeButton(null, null, base.length, t('common.all'));
-      typeCounts.forEach(function (count, typeId) {
-        var type = store.chestIndexes.typesById.get(typeId) || { name: typeId };
-        addTypeButton(typeId, type, count, String(type.name || typeId));
-      });
-      var unlockSelect = ui.el('select', { 'aria-label': t('maps.chests.filter.unlock.label'), onChange: function () { unlock = unlockSelect.value || null; draw(); } }, [
-        ui.el('option', { value: '' }, t('maps.chests.filter.unlock.any')),
-        ui.el('option', { value: 'none' }, t('maps.chests.filter.unlock.free')),
-        ui.el('option', { value: 'enemies' }, t('maps.chests.filter.unlock.enemies')),
-        ui.el('option', { value: 'key' }, t('maps.chests.filter.unlock.key')),
-        ui.el('option', { value: 'other' }, t('maps.chests.filter.unlock.other'))
-      ]);
-      search = ui.el('input', { type: 'search', placeholder: t('maps.chests.filter.search'), 'aria-label': t('maps.chests.filter.search'), onInput: draw });
-      section.appendChild(ui.el('form', { className: 'chest-toolbar', role: 'search', onSubmit: function (event) { event.preventDefault(); } }, [
-        typeGroup,
-        ui.el('label', {}, [ui.el('span', {}, t('maps.chests.filter.unlock.label')), unlockSelect]),
-        ui.el('label', {}, [ui.el('span', {}, t('maps.chests.filter.search')), search])
-      ]));
+    } else if (chestUnlockType(chest) === 'key') {
+      openBlock.appendChild(module.el('p', {}, t('maps.chest.needsKey')));
+    } else if (chestUnlockType(chest) === 'none') {
+      openBlock.appendChild(module.el('p', {}, t('maps.chest.open')));
+    } else {
+      openBlock.appendChild(module.el('p', {}, GUIDE.chestsLogic.pickText(chest.howToGet, GUIDE.i18n.getLocale()) || t('maps.chests.filter.unlock.other')));
     }
-    section.appendChild(host);
+    content.appendChild(openBlock);
+    var inside = module.el('section', { className: 'md-chest-block' }, [module.el('h4', {}, t('maps.chest.inside'))]);
+    if (!summary.items.length && !summary.extras.length) {
+      inside.appendChild(module.el('p', { className: 'md-chest-empty' }, t('maps.chest.empty')));
+    } else {
+      var loot = module.el('div', { className: 'md-loot-list' });
+      summary.items.forEach(function (entry) { loot.appendChild(lootRow(store, entry)); });
+      summary.extras.forEach(function (extra) { loot.appendChild(extraChip(extra)); });
+      inside.appendChild(loot);
+    }
+    content.appendChild(inside);
+    var how = module.el('section', { className: 'md-chest-block md-chest-how' }, [module.el('h4', {}, t('maps.chests.howToGet'))]);
+    how.appendChild(module.el('p', {}, [module.icon('pin', 13), module.el('span', {}, GUIDE.chestsLogic.pickText(chest.howToGet, GUIDE.i18n.getLocale()) || t('common.unknown'))]));
+    content.appendChild(how);
+    return [content];
+  }
 
-    function draw() {
-      typeButtons.forEach(function (entry) { entry.button.setAttribute('aria-pressed', String(entry.id === selectedType)); });
-      var filtered = GUIDE.chestsLogic.filterChests(base, {
-        typeId: selectedType, onlyUnlockType: unlock, search: search ? search.value : ''
+  function lootRow(store, entry) {
+    var module = ui();
+    var item = store.getItem(entry.itemId);
+    var name = itemName(store, entry.itemId);
+    var button = module.el('button', {
+      type: 'button', className: 'md-loot-name', onClick: function () { module.showItem(entry.itemId, button); },
+      'aria-label': t('item.open', { name: name })
+    }, name);
+    var icon = item ? module.spriteImage(item.icon, '', 28, 'md-loot-icon') : module.spriteImage(null, '', 28, 'md-loot-icon');
+    var quantity = '';
+    if (typeof entry.min === 'number' && typeof entry.max === 'number' && Number.isFinite(entry.min) && Number.isFinite(entry.max)) {
+      quantity = entry.min === entry.max ? '×' + n(entry.min) : t('maps.chests.quantityRange', { min: n(entry.min), max: n(entry.max) });
+    }
+    var chance = typeof entry.chancePct === 'number' && Number.isFinite(entry.chancePct)
+      ? GUIDE.fishingRate.formatPercent(entry.chancePct) : null;
+    return module.el('div', { className: 'md-loot-row' }, [
+      module.el('span', { className: 'md-loot-tile', 'aria-hidden': 'true' }, icon),
+      button,
+      quantity ? module.el('span', { className: 'md-loot-qty' }, quantity) : null,
+      chance ? module.el('span', { className: 'md-loot-chance', 'aria-label': t('maps.chests.chance', { chance: chance }) }, chance) : null
+    ]);
+  }
+
+  function extraChip(extra) {
+    var module = ui();
+    var type = extra && extra.type;
+    if (type === 'money') return module.el('span', { className: 'md-extra-chip' }, [module.el('span', { className: 'md-coin' }, '●'), module.el('span', {}, t('maps.chest.goldChip', { n: n(extra.min === extra.max ? extra.min : (n(extra.min || 0) + '–' + n(extra.max || 0))) }))]);
+    if (type === 'exp') return module.el('span', { className: 'md-extra-chip' }, t('maps.chest.expChip', { n: extra.min === extra.max ? n(extra.min) : n(extra.min || 0) + '–' + n(extra.max || 0) }));
+    var min = extra && extra.min; var max = extra && extra.max;
+    var label = typeof min === 'number' && typeof max === 'number'
+      ? (min === max ? t('maps.chests.extra.fixed', { type: t('maps.chests.extra.other'), count: n(min) }) : t('maps.chests.extra.range', { type: t('maps.chests.extra.other'), min: n(min), max: n(max) }))
+      : t('maps.chests.extra.unknown', { type: t('maps.chests.extra.other') });
+    return module.el('span', { className: 'md-extra-chip' }, label);
+  }
+
+  function monsterTab(map, store, selectedArea, data, meta, state, mobile) {
+    var module = ui();
+    var root = module.el('div', { className: 'md-monsters' });
+    var scopeHost = module.el('div', { className: 'md-scope' });
+    var listHost = module.el('div', { className: 'md-monster-list' });
+    var areaId = selectedArea ? selectedArea.id : null;
+    if (selectedArea && (data.monsters.length || meta.monsters.length)) {
+      var seg = module.segmented({
+        className: 'md-scope-seg', label: t('maps.monsters'), value: state.monsterScope,
+        options: [
+          { value: 'area', label: t('maps.monsters.thisArea', { n: n(data.monsters.length) }) },
+          { value: 'map', label: t('maps.monsters.wholeMap', { n: n(meta.monsters.length) }) }
+        ],
+        onChange: function (value) { state.monsterScope = value; draw(); }
       });
-      interaction.cards.clear();
-      interaction.active.clear();
-      interaction.markers.forEach(function (marker) { marker.classList.remove('is-highlighted'); });
-      interaction.setVisible(filtered.map(chestEntryKey));
-      if (!filtered.length) {
-        host.replaceChildren(ui.emptyState('noResults', t('empty.noResults')));
+      scopeHost.appendChild(seg);
+    }
+    root.appendChild(scopeHost);
+    root.appendChild(listHost);
+
+    var available = store.data.monsters && !store.data.monsters.malformed && store.data.monsters.status !== 'not_found' && store.lists.monsters.length > 0;
+    function draw() {
+      var whole = !selectedArea || state.monsterScope === 'map';
+      var entries = whole ? meta.monsters : data.monsters;
+      listHost.replaceChildren();
+      if (!available) {
+        listHost.appendChild(module.emptyState('notFound', t('maps.monsters.unavailable')));
         return;
       }
-      var listNode = ui.el('ul', { className: 'chest-card-list', role: 'list' });
-      var fragment = document.createDocumentFragment();
-      filtered.forEach(function (chest) { fragment.appendChild(chestCard(map, store, chest, language, map.group && !areaId, interaction)); });
-      listNode.appendChild(fragment);
-      host.replaceChildren(listNode);
+      if (!entries.length) {
+        listHost.appendChild(module.emptyState('notFound', selectedArea ? t('maps.area.empty') : t('maps.monsters.empty')));
+        return;
+      }
+      var list = module.el('div', { className: 'md-monster-cards', role: 'list' });
+      entries.forEach(function (entry) {
+        var monster = store.monsters.get(String(entry.monsterId)) || { id: entry.monsterId, name: String(entry.monsterId) };
+        var count = whole ? null : (data.monsterCounts.get(String(entry.monsterId)) || null);
+        var stats = monster.stats || {};
+        var statText = count !== null ? t('maps.monsters.statsArea', { hp: n(stats.hp || 0), atk: n(stats.attack || stats.atk || 0), count: n(count) }) : t('maps.monsters.statsMap', { hp: n(stats.hp || 0), atk: n(stats.attack || stats.atk || 0) });
+        var drops = (monster.drops || []).map(function (drop) {
+          var label = itemName(store, drop.itemId);
+          var chance = typeof drop.chancePct === 'number' && Number.isFinite(drop.chancePct) ? GUIDE.fishingRate.formatPercent(drop.chancePct) : null;
+          return module.el('span', { className: 'md-drop-chip' }, [module.el('span', { className: 'md-drop-name' }, label), chance ? module.el('span', { className: 'md-drop-chance' }, chance) : null]);
+        });
+        list.appendChild(module.el('article', { className: 'md-monster', role: 'listitem' }, [
+          module.el('span', { className: 'md-monster-tile', 'aria-hidden': 'true' }, monster.icon ? directImage(monster.icon, '', 34, 'md-monster-icon') : module.spriteImage(monster.sprite, '', 34, 'md-monster-icon')),
+          module.el('div', { className: 'md-monster-copy' }, [
+            module.el('div', { className: 'md-monster-title' }, [
+              module.el('strong', {}, String(monster.name || monster.id)),
+              monster.kind === 'boss' ? module.el('span', { className: 'md-boss' }, t('maps.monsters.boss')) : null
+            ]),
+            module.el('p', { className: 'md-monster-stats' }, statText),
+            drops.length ? module.el('div', { className: 'md-drops' }, drops) : null,
+            whole ? areaChips(map, entry.areas) : null
+          ])
+        ]));
+      });
+      listHost.appendChild(list);
     }
     draw();
-    return section;
+    return { node: root };
   }
 
-  function monsterRouteExists(monsterId) {
-    if (!GUIDE.pages.monsters || !GUIDE.router || !GUIDE.router.parse) return false;
-    var route = GUIDE.router.parse('#/monsters/' + encodeURIComponent(monsterId));
-    return route.page === 'monsters' && !route.unknown;
+  function fishTab(map, store, selectedArea, data, state, mobile) {
+    var module = ui();
+    var root = module.el('div', { className: 'md-fish' });
+    var available = store.data.fishingRate && !store.data.fishingRate.malformed && store.data.fishingRate.status !== 'not_found' && store.lists.fishingRate.length > 0;
+    var placeId = map.room || map.id;
+    var banner = module.el('div', { className: 'md-fish-banner' }, [
+      module.el('span', { className: 'md-fish-banner-icon', 'aria-hidden': 'true' }, module.icon('fish', 20)),
+      module.el('span', { className: 'md-fish-banner-copy' }, [module.el('strong', {}, t('maps.fish.banner')), module.el('small', {}, t('maps.fish.bannerHint'))]),
+      module.el('a', {
+        className: 'md-fish-rates', href: '#/fishing',
+        onClick: function () {
+          if (GUIDE.pages.fishing && GUIDE.pages.fishing.presetPlace) GUIDE.pages.fishing.presetPlace(placeId);
+        }
+      }, t('maps.fish.catchRates'))
+    ]);
+    root.appendChild(banner);
+    var host = module.el('div', { className: 'md-fish-list' });
+    root.appendChild(host);
+
+    function draw() {
+      host.replaceChildren();
+      if (!available) {
+        host.appendChild(module.emptyState('notFound', t('maps.fish.unavailable')));
+        return;
+      }
+      if (!data.fishSpecies.length) {
+        host.appendChild(module.emptyState('notFound', selectedArea ? t('maps.area.empty') : t('maps.fish.empty')));
+        var wholeFish = store.mapIndexes.fishByMap.get(String(map.id)) || [];
+        if (selectedArea && wholeFish.length) {
+          host.appendChild(module.link('#/maps/' + encodeURIComponent(map.id), t('maps.fish.wholeMap'), 'md-fish-whole'));
+        }
+        return;
+      }
+      var visible = state.fishExpanded ? data.fishSpecies : data.fishSpecies.slice(0, FISH_ROW_LIMIT);
+      var list = module.el('div', { className: 'md-fish-rows', role: 'list' });
+      visible.forEach(function (species) {
+        var resolved = GUIDE.mapsLogic.resolveItem(species.itemId, store.lists.items, store.lists.fish, store.lists.sprites);
+        list.appendChild(module.el('a', {
+          className: 'md-fish-row', role: 'listitem',
+          href: '#/fishing/' + encodeURIComponent(species.id),
+          'aria-label': t('maps.fish.open', { name: resolved.name })
+        }, [
+          module.el('span', { className: 'md-fish-tile', 'aria-hidden': 'true' }, directImage(resolved.icon, '', 34, 'md-fish-icon')),
+          module.el('span', { className: 'md-fish-copy' }, [
+            module.el('strong', {}, resolved.name),
+            typeof species.price === 'number' ? module.el('span', { className: 'md-fish-price' }, [module.el('span', { className: 'md-coin' }, '●'), n(species.price)]) : null
+          ]),
+          module.el('span', { className: 'md-row-chev', 'aria-hidden': 'true' }, module.icon('chev', 17))
+        ]));
+      });
+      host.appendChild(list);
+      if (data.fishSpecies.length > FISH_ROW_LIMIT) {
+        host.appendChild(module.el('button', {
+          type: 'button', className: 'md-fish-more', 'aria-expanded': String(state.fishExpanded),
+          onClick: function () { state.fishExpanded = !state.fishExpanded; draw(); }
+        }, state.fishExpanded ? t('maps.fish.showLess') : t('maps.fish.showMore')));
+      }
+    }
+    draw();
+    return { node: root };
   }
 
-  function monstersSection(map, store, areaId) {
-    var ui = GUIDE.ui;
-    var entries = GUIDE.mapsLogic.filterByArea(store.mapIndexes.monstersByMap.get(String(map.id)) || [], areaId);
-    var available = store.data.monsters && !store.data.monsters.malformed && store.data.monsters.status !== 'not_found' && store.lists.monsters.length > 0;
-    var content;
-    if (!available) content = ui.emptyState('notFound', t('maps.monsters.unavailable'));
-    else if (!entries.length) content = ui.emptyState('notFound', areaId ? t('maps.area.empty') : t('maps.monsters.empty'));
-    else content = ui.el('ul', { className: 'map-monster-list' }, entries.map(function (entry) {
-      var monster = store.monsters.get(entry.monsterId) || { id: entry.monsterId, name: entry.monsterId };
-      var name = String(monster.name || monster.id);
-      var label = monsterRouteExists(monster.id) ? ui.link('#/monsters/' + encodeURIComponent(monster.id), name) : ui.el('span', {}, name);
-      return ui.el('li', { className: 'map-monster' }, [
-        monster.icon ? directImage(monster.icon, '', 40, 'map-monster-icon') : ui.spriteImage(monster.sprite, '', 40, 'map-monster-icon'),
-        label,
-        areaId ? null : areaChips(map, entry.areas)
-      ]);
-    }));
-    return ui.el('section', { className: 'panel' }, [sectionHeading(t('maps.monsters'), entries.length), content]);
+  function gatherTab(map, store, selectedArea, entries) {
+    var module = ui();
+    var list = module.el('div', { className: 'md-gather-list' });
+    entries.forEach(function (entry) {
+      var chip = module.itemChip(entry.itemId);
+      var names = entry.nodeNames || [];
+      var chipNode = names.length ? module.tooltip(chip, t('maps.gather.node', { name: names.join(t('common.listSeparator')) })) : chip;
+      var how = (entry.how || []).map(gatherHowLabel).filter(Boolean);
+      list.appendChild(module.el('div', { className: 'md-gather-row' }, [
+        chipNode,
+        how.length ? module.el('small', {}, how.join(t('common.listSeparator'))) : null,
+        areaChips(map, entry.areas)
+      ]));
+    });
+    return list;
   }
 
   function gatherHowLabel(how) {
@@ -809,164 +1702,132 @@
     return null;
   }
 
-  function gatherSection(map, store, areaId) {
-    var ui = GUIDE.ui;
-    var entries = GUIDE.mapsLogic.filterByArea(store.mapIndexes.gatherablesByMap.get(String(map.id)) || [], areaId);
-    var embedded = store.lists.maps.some(function (entry) { return Array.isArray(entry.gatherables) && entry.gatherables.length > 0; });
-    var available = embedded || (store.data.gatherables && !store.data.gatherables.malformed && store.data.gatherables.status !== 'not_found' && store.lists.gatherables.length > 0);
-    var content;
-    if (!available) content = ui.emptyState('notFound', t('maps.gather.unavailable'));
-    else if (!entries.length) content = ui.emptyState('notFound', areaId ? t('maps.area.empty') : t('maps.gather.empty'));
-    else content = ui.el('div', { className: 'map-gather-list' }, entries.map(function (entry) {
-      var chip = ui.itemChip(entry.itemId);
-      var names = entry.nodeNames || [];
-      var chipNode = names.length ? ui.tooltip(chip, t('maps.gather.node', { name: names.join(t('common.listSeparator')) })) : chip;
-      var how = (entry.how || []).map(gatherHowLabel).filter(Boolean);
-      return ui.el('div', { className: 'map-gather-entry' }, [chipNode, how.length ? ui.el('small', {}, how.join(t('common.listSeparator'))) : null, areaId ? null : areaChips(map, entry.areas)]);
+  function areaChips(map, areaIds) {
+    if (!map || !map.group || !Array.isArray(areaIds) || !areaIds.length) return null;
+    var areas = areaIds.map(function (id) { return findArea(map, id); }).filter(function (area) { return area && !area.isParent && String(area.label || area.id) !== String(area.id); });
+    if (!areas.length) return null;
+    return ui().el('div', { className: 'md-area-chips', 'aria-label': t('maps.area.foundIn', { areas: areas.map(areaDisplayName).join(t('common.listSeparator')) }) }, areas.map(function (area) {
+      return ui().el('span', { className: 'md-area-chip' }, areaDisplayName(area));
     }));
-    return ui.el('section', { className: 'panel' }, [sectionHeading(t('maps.gather'), entries.length), content]);
   }
 
-  function fishSection(map, store, areaId) {
-    var ui = GUIDE.ui;
-    var entries = GUIDE.mapsLogic.filterByArea(store.mapIndexes.fishByMap.get(String(map.id)) || [], areaId);
-    var available = store.data.fishingRate && !store.data.fishingRate.malformed && store.data.fishingRate.status !== 'not_found' && store.lists.fishingRate.length > 0;
-    var content;
-    if (!available) content = ui.emptyState('notFound', t('maps.fish.unavailable'));
-    else if (!entries.length) content = ui.emptyState('notFound', areaId ? t('maps.area.empty') : t('maps.fish.empty'));
-    else {
-      var limit = 12;
-      var expanded = false;
-      var gridId = 'map-fish-grid-' + (++fishListId);
-      var grid = ui.el('div', { id: gridId, className: 'map-fish-grid' });
-      var toggle = entries.length > limit ? ui.button('', function () { expanded = !expanded; draw(); }, {
-        className: 'map-fish-tile map-fish-toggle', 'aria-controls': gridId
-      }) : null;
-      function tileFor(entry) {
-        var itemId = entry.itemId;
-        var resolved = GUIDE.mapsLogic.resolveItem(itemId, store.lists.items, store.lists.fish, store.lists.sprites);
-        var tile = ui.el('button', {
-          type: 'button', className: 'map-fish-tile', 'aria-label': resolved.name,
-          onClick: function () { ui.showItem(itemId, tile); }
-        }, [directImage(resolved.icon, '', 40, 'map-fish-icon'), ui.el('span', {}, resolved.name), areaId ? null : areaChips(map, entry.areas)]);
-        return tile;
-      }
-      function draw() {
-        grid.replaceChildren();
-        (expanded ? entries : entries.slice(0, limit)).forEach(function (entry) { grid.appendChild(tileFor(entry)); });
-        if (toggle) {
-          toggle.textContent = expanded ? t('maps.fish.showLess') : t('maps.fish.showMore');
-          toggle.setAttribute('aria-expanded', String(expanded));
-          grid.appendChild(toggle);
-        }
-      }
-      draw();
-      content = grid;
-    }
-    return ui.el('section', { className: 'panel' }, [sectionHeading(t('maps.fish'), entries.length), content]);
-  }
-
-  function dataNotesSection(map, store, areaId) {
-    var ui = GUIDE.ui;
-    var notes = [];
-    (map.warnings || []).forEach(function (warning) {
-      notes.push(t('maps.dataNotes.mapWarning', { warning: String(warning) }));
-    });
-    (store.mapIndexes.unmatchedPlaces || []).forEach(function (room) {
-      notes.push(t('maps.dataNotes.unmatchedPlace', { room: room }));
-    });
-    (store.chestIndexes.unmatchedRooms || []).forEach(function (room) {
-      notes.push(t('maps.dataNotes.unmatchedChestRoom', { room: room }));
-    });
-    var mapChests = mapChestsForArea(store.chestIndexes.chestsByMap.get(String(map.id)) || [], areaId);
-    mapChests.forEach(function (chest) {
-      if (!chest.position || typeof chest.position.x !== 'number' || typeof chest.position.y !== 'number') {
-        notes.push(t('maps.dataNotes.chestWithoutPosition', { key: chestEntryKey(chest) }));
-      }
-    });
-    if (store.data.chests && store.data.chests.status === 'partial') notes.push(t('maps.dataNotes.chestsPartial'));
-    var content = notes.length ? ui.el('ul', { className: 'map-data-note-list' }, notes.map(function (note) { return ui.el('li', {}, note); })) : ui.el('p', {}, t('maps.dataNotes.none'));
-    return ui.el('details', { className: 'panel map-data-notes' }, [ui.el('summary', {}, t('maps.dataNotes')), content]);
-  }
-
-  function detail(map, context, areaId) {
-    var ui = GUIDE.ui; var store = context.store;
-    var selectedArea = map && map.group && areaId !== null && areaId !== undefined ? findArea(map, areaId) : null;
-    if (map && ((!map.group && areaId !== null && areaId !== undefined) || (map.group && areaId !== null && areaId !== undefined && !selectedArea))) map = null;
-    if (!map) {
-      return {
-        node: ui.el('div', { className: 'page' }, [ui.heading(1, t('maps.notFound')), ui.emptyState('notFound', t('maps.notFound')), ui.link('#/maps', t('maps.back'), 'back-link')]),
-        title: t('maps.notFound')
-      };
-    }
-    var title = detailMapName(map, selectedArea);
-    var selectedAreaId = selectedArea ? selectedArea.id : null;
-    var interaction = createChestInteraction();
-    var visibleChests = mapChestsForArea(store.chestIndexes.chestsByMap.get(String(map.id)) || [], selectedAreaId);
-    var overlayOptions = { chests: visibleChests, interaction: interaction };
-    var sections = {
-      image: map.group ? groupImageSection(map, selectedArea, overlayOptions) : imageSection(map, overlayOptions),
-      chests: chestsSection(map, store, selectedAreaId, interaction),
-      monsters: monstersSection(map, store, selectedAreaId),
-      gatherables: gatherSection(map, store, selectedAreaId),
-      fish: fishSection(map, store, selectedAreaId),
-      notes: dataNotesSection(map, store, selectedAreaId)
-    };
-    var node = ui.el('article', { className: 'page map-detail-page' }, [
-      ui.link('#/maps', t('maps.back'), 'back-link'),
-      ui.el('header', { className: 'map-detail-header' }, ui.heading(1, title)),
-      map.group ? areaSelector(map, selectedArea) : null
+  function areasGallery(map, store, meta, selectedArea, state) {
+    var module = ui();
+    var section = module.el('section', { className: 'md-areas' });
+    var head = module.el('div', { className: 'md-areas-head' }, [
+      module.el('h2', {}, t('maps.areas.title')),
+      module.el('span', {}, t('maps.areas.count', { n: n(meta.areas.length) }))
     ]);
-    DETAIL_SECTION_ORDER.forEach(function (name) { node.appendChild(sections[name]); });
-    revealPendingChestAfterRender(interaction);
-    return { node: node, title: title };
-  }
-
-  function list(context) {
-    var ui = GUIDE.ui; var store = context.store;
-    var maps = store.mapIndexes.maps.slice();
-    var node = ui.el('div', { className: 'page maps-page' });
-    node.appendChild(ui.el('header', { className: 'maps-list-header' }, [
-      ui.heading(1, t('maps.title')),
-      ui.el('p', { className: 'maps-count' }, GUIDE.i18n.plural('maps.count', maps.length, { count: GUIDE.i18n.n(maps.length) }))
-    ]));
-    if (!maps.length) {
-      node.appendChild(ui.emptyState('notFound', t('maps.empty.noData')));
-      return { node: node, title: t('maps.title') };
+    section.appendChild(head);
+    var grid = module.el('div', { className: 'md-area-grid' });
+    var toggle = null;
+    if (meta.areas.length > AREA_GALLERY_LIMIT) {
+      toggle = module.el('button', {
+        type: 'button', className: 'md-areas-toggle', 'aria-expanded': String(state.galleryExpanded),
+        onClick: function () { state.galleryExpanded = !state.galleryExpanded; draw(); }
+      });
+      section.appendChild(toggle);
     }
-    var results = ui.el('div', { className: 'maps-list-results' });
-    var search = ui.el('input', {
-      id: 'maps-search', type: 'search', placeholder: t('maps.search.placeholder'), 'aria-label': t('maps.search'),
-      onInput: draw
-    });
-    var sort = ui.el('select', { id: 'maps-sort', 'aria-label': t('maps.sort'), onChange: draw }, [
-      ui.el('option', { value: 'id' }, t('maps.sort.id')),
-      ui.el('option', { value: 'name' }, t('maps.sort.name'))
-    ]);
-    node.appendChild(ui.el('form', {
-      className: 'maps-controls', role: 'search',
-      onSubmit: function (event) { event.preventDefault(); }
-    }, [
-      ui.el('label', {}, [ui.el('span', {}, t('maps.search')), search]),
-      ui.el('label', {}, [ui.el('span', {}, t('maps.sort')), sort])
-    ]));
-    node.appendChild(results);
+    section.insertBefore(grid, toggle);
 
     function draw() {
-      var visible = GUIDE.mapsLogic.sortMaps(GUIDE.mapsLogic.filterMaps(maps, search.value), sort.value);
-      if (!visible.length) {
-        var empty = ui.emptyState('noResults', t('maps.empty.noMatch'));
-        empty.appendChild(ui.button(t('maps.clear'), function () { search.value = ''; draw(); search.focus(); }));
-        results.replaceChildren(empty);
-        return;
+      grid.replaceChildren();
+      (state.galleryExpanded ? meta.areas : meta.areas.slice(0, AREA_GALLERY_LIMIT)).forEach(function (area) {
+        var areaData = meta.areaById.get(String(area.id));
+        var info = areaImageInfo(map, area);
+        var media = module.el('span', { className: 'md-area-media' });
+        if (info) media.appendChild(imageNode(info, t('maps.area.imageAlt', { name: mapName(map), area: areaDisplayName(area) }), 'md-area-image', 'card'));
+        else media.appendChild(mediaPlaceholder());
+        var selected = selectedArea && String(selectedArea.id) === String(area.id);
+        var stats = module.el('span', { className: 'md-area-stats' }, [
+          module.el('span', { className: 'mp-stat is-chest', title: t('maps.chests'), 'aria-label': t('maps.chests') + ': ' + n(areaData ? areaData.chests.length : 0) }, [module.icon('bag', 12), module.el('b', {}, n(areaData ? areaData.chests.length : 0))]),
+          module.el('span', { className: 'mp-stat is-monster', title: t('maps.monsters'), 'aria-label': t('maps.monsters') + ': ' + n(areaData ? areaData.monsterEntries.length : 0) }, [module.icon('sword', 12), module.el('b', {}, n(areaData ? areaData.monsterEntries.length : 0))])
+        ]);
+        grid.appendChild(module.el('a', {
+          className: 'md-area-card' + (selected ? ' is-selected' : ''),
+          href: '#/maps/' + encodeURIComponent(map.id) + '/' + encodeURIComponent(area.id),
+          'aria-current': selected ? 'true' : null
+        }, [
+          media,
+          module.el('span', { className: 'md-area-card-name' }, areaDisplayName(area)),
+          stats
+        ]));
+      });
+      if (toggle) {
+        toggle.textContent = state.galleryExpanded ? t('maps.areas.showLess') : t('maps.areas.showAll', { n: n(meta.areas.length) });
+        toggle.setAttribute('aria-expanded', String(state.galleryExpanded));
       }
-      results.replaceChildren(ui.el('ul', { className: 'maps-name-grid' }, visible.map(function (map) {
-        var id = String(map.id);
-        return ui.el('li', {}, ui.link('#/maps/' + encodeURIComponent(id), mapName(map)));
-      })));
     }
     draw();
-    return { node: node, title: t('maps.title') };
+    return section;
+  }
+
+  function openAreaSheet(map, selectedArea, meta) {
+    var module = ui();
+    var content = module.el('div', { className: 'md-area-sheet' });
+    var search = module.el('input', {
+      type: 'search', className: 'md-area-sheet-search', placeholder: t('maps.area.search'), 'aria-label': t('maps.area.search')
+    });
+    var listHost = module.el('div', { className: 'md-area-sheet-list' });
+    content.appendChild(module.el('label', { className: 'mp-search md-area-sheet-search-wrap' }, [module.icon('search', 17), search]));
+    content.appendChild(listHost);
+    var handle = null;
+
+    function rows() {
+      var query = search.value.trim().toLocaleLowerCase();
+      listHost.replaceChildren();
+      var choices = [{ area: null, label: t('maps.area.main') }].concat(childAreas(map).map(function (area) { return { area: area, label: areaDisplayName(area) }; }));
+      choices.filter(function (choice) { return !query || choice.label.toLocaleLowerCase().indexOf(query) !== -1 || (choice.area && String(choice.area.id).toLocaleLowerCase().indexOf(query) !== -1); }).forEach(function (choice) {
+        var area = choice.area;
+        var info = areaImageInfo(map, area);
+        var areaData = area ? meta.areaById.get(String(area.id)) : null;
+        var selected = area ? String(selectedArea && selectedArea.id) === String(area.id) : !selectedArea;
+        var media = module.el('span', { className: 'md-area-option-media' });
+        if (info) media.appendChild(imageNode(info, choice.label, 'md-area-option-image', 'card'));
+        else media.appendChild(mediaPlaceholder());
+        var stats = module.el('span', { className: 'md-area-option-stats' }, [
+          module.el('span', {}, [module.icon('bag', 11), module.el('span', {}, n(areaData ? areaData.chests.length : meta.chests.length))]),
+          module.el('span', {}, [module.icon('sword', 11), module.el('span', {}, n(areaData ? areaData.monsterEntries.length : meta.monsters.length))])
+        ]);
+        listHost.appendChild(module.el('button', {
+          type: 'button', className: 'md-area-option' + (selected ? ' is-selected' : ''),
+          onClick: function () {
+            if (handle) handle.close();
+            selectArea(map, area);
+          }
+        }, [
+          media,
+          module.el('span', { className: 'md-area-option-copy' }, [module.el('strong', {}, choice.label), stats]),
+          module.el('span', { className: 'md-radio', 'aria-hidden': 'true' })
+        ]));
+      });
+    }
+    search.addEventListener('input', rows);
+    rows();
+    handle = module.sheet({ title: t('maps.area.choose'), content: content, panelClass: 'md-area-sheet-panel', initialFocus: '.md-area-sheet-search' });
+  }
+
+  function revealTarget(target, pulseClass) {
+    if (!target) return;
+    target.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+    try { target.focus({ preventScroll: true }); } catch (_) { target.focus(); }
+    if (reducedMotion()) return;
+    target.classList.remove(pulseClass);
+    root.requestAnimationFrame(function () {
+      target.classList.add(pulseClass);
+      target.addEventListener('animationend', function () { target.classList.remove(pulseClass); }, { once: true });
+    });
+  }
+
+  function revealPending(interaction) {
+    var key = pendingChestKey;
+    pendingChestKey = null;
+    if (!key || !interaction.cards.has(key)) return;
+    root.requestAnimationFrame(function () {
+      root.requestAnimationFrame(function () {
+        interaction.openChest(key, false);
+      });
+    });
   }
 
   GUIDE.pages.maps = {
