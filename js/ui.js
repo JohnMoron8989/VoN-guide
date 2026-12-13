@@ -42,7 +42,12 @@
     pin: '<path d="M12 21s-6-5.2-6-11a6 6 0 1 1 12 0c0 5.8-6 11-6 11z"/><circle cx="12" cy="10" r="2.2"/>',
     lock: '<rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/>',
     check: '<path d="m5 12 4 4 10-10"/>',
-    chevDown: '<path d="m6 9 6 6 6-6"/>'
+    chevDown: '<path d="m6 9 6 6 6-6"/>',
+    sword: '<path d="m14 4 6-2-2 6-8 8"/><path d="m9 13-3 3M6 17l-2 3M4 15l5 5"/>',
+    layers: '<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/>',
+    target: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+    expand: '<path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/>',
+    door: '<path d="M5 21V4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17"/><path d="M3 21h18M14 12h.01"/>'
   };
 
   function t(key, params) { return i18n.t(key, params); }
@@ -805,6 +810,10 @@
       if (typeof config.meta === 'function') return config.meta(option) || '';
       return option && option.meta ? String(option.meta) : '';
     }
+    function optionIcon(option) {
+      if (typeof config.optionIcon === 'function') return config.optionIcon(option) || null;
+      return config.optionIcon || (option && option.icon) || null;
+    }
     function selectedOption() {
       return options.find(function (option) { return String(option.value) === String(value); }) || null;
     }
@@ -869,7 +878,7 @@
             role: 'option', 'aria-selected': String(selected), id: 'combo-opt-' + uid + '-' + index,
             onClick: function () { choose(option); }
           }, [
-            el('span', { className: 'ui-combo-radio', 'aria-hidden': 'true' }),
+            optionIcon(option) ? el('span', { className: 'ui-combo-option-icon', 'aria-hidden': 'true' }, icon(optionIcon(option), 18)) : el('span', { className: 'ui-combo-radio', 'aria-hidden': 'true' }),
             el('span', { className: 'ui-combo-option-label' }, highlighted(optionLabel(option), query)),
             el('span', { className: 'ui-combo-option-meta' }, optionMeta(option))
           ]);
