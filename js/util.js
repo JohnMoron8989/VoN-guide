@@ -122,7 +122,7 @@
 
   var THUMB_DIRS = { portrait: 'assets/thumbs/portraits/', hero: 'assets/thumbs/portraits/', map: 'assets/thumbs/maps/' };
 
-  function thumb(kind, name) {
+  function thumb(kind, name, variant) {
     var directory = THUMB_DIRS[kind];
     if (!directory || name === null || name === undefined || String(name) === '') return null;
     var value = String(name);
@@ -131,7 +131,8 @@
       return directory + value + (kind === 'hero' ? '-hero' : '-sq') + '.webp';
     }
     value = value.replace(/^assets\/maps\//, '').replace(/\.png$/i, '');
-    return directory + value + '.webp';
+    var suffix = variant ? '-' + String(variant) : '';
+    return directory + value + suffix + '.webp';
   }
 
   function plainValue(value) {

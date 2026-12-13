@@ -8,6 +8,7 @@ writes:
   assets/thumbs/portraits/<name>-sq.webp   480 x 480 square head/shoulders crop
   assets/thumbs/portraits/<name>-hero.webp 840 x 1050 (4:5) upper-body hero crop
   assets/thumbs/maps/<room>.webp           720 px wide, original aspect ratio
+  assets/thumbs/maps/<room>-md.webp        <=1600 px wide, for the inline map viewer
   assets/thumbs/maps/<area>-card.webp      604 x 300 card preview crop
   assets/thumbs/maps/card-crops.json       card crop fractions of the source map
   assets/thumbs/maps/card-crops.js         card crop fractions for the static page
@@ -53,6 +54,8 @@ HERO_FILL = 0.76
 HERO_TOP_GAP = 0.025
 MAP_WIDTH = 720
 MAP_QUALITY = 80
+MAP_MD_WIDTH = 1600
+MAP_MD_QUALITY = 82
 CARD_WIDTH = 604
 CARD_HEIGHT = 300
 CARD_QUALITY = 80
@@ -128,6 +131,16 @@ def make_map(source: Path, target: Path) -> None:
         new_height = max(1, round(height * MAP_WIDTH / width))
         resized = rgba.resize((MAP_WIDTH, new_height), Image.Resampling.LANCZOS)
         resized.save(target, "WEBP", quality=MAP_QUALITY, method=6)
+
+
+def make_map_md(source: Path, target: Path) -> None:
+    with Image.open(source) as image:
+        rgba = image.convert("RGBA")
+        width, height = rgba.size
+        out_width = min(MAP_MD_WIDTH, width)
+        out_height = max(1, round(height * out_width / width))
+        resized = rgba.resize((out_width, out_height), Image.Resampling.LANCZOS)
+        resized.save(target, "WEBP", quality=MAP_MD_QUALITY, method=6)
 
 
 def load_json(path: Path) -> dict:
@@ -229,12 +242,19 @@ def main() -> int:
 
     for source in sorted(MAP_DIR.glob("*.png")):
         target = MAP_OUT / f"{source.stem}.webp"
-        if not needs_build(source, target, args.force):
+        if needs_build(source, target, args.force):
+            make_map(source, target)
+            built += 1
+            print(f"map      {source.name} -> {target.relative_to(ROOT)}")
+        else:
             skipped += 1
-            continue
-        make_map(source, target)
-        built += 1
-        print(f"map      {source.name} -> {target.relative_to(ROOT)}")
+        md_target = MAP_OUT / f"{source.stem}-md.webp"
+        if needs_build(source, md_target, args.force):
+            make_map_md(source, md_target)
+            built += 1
+            print(f"map-md   {source.name} -> {md_target.relative_to(ROOT)}")
+        else:
+            skipped += 1
 
     area = find_card_area()
     if area:
