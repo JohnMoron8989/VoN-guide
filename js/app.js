@@ -4,6 +4,7 @@
   var i18n = GUIDE.i18n; var ui = GUIDE.ui; var util = GUIDE.util;
   var appRoot = null; var store = null; var loadResult = null; var router = null; var main = null; var searchController = null; var lastRouteKey = null;
   var scrollResetToken = 0; var savedScrollBehavior = null; var searchOverlay = null; var lastSearchTrigger = null;
+  var lastLayoutKey = null;
 
   function t(key, params) { return i18n.t(key, params); }
 
@@ -270,6 +271,30 @@
     });
   }
 
+  function layoutKey() {
+    // These mirror the structural breakpoints in the page renderers: Maps/Recipes at 699px, Fishing at 899px.
+    var mapsMobile = !!(root.matchMedia && root.matchMedia('(max-width: 699px)').matches);
+    var fishingMobile = !!(root.matchMedia && root.matchMedia('(max-width: 899px)').matches);
+    return (mapsMobile ? 'm' : 'd') + (fishingMobile ? 'm' : 'd');
+  }
+
+  function bindResponsiveLayout() {
+    lastLayoutKey = layoutKey();
+    if (!root.matchMedia) return;
+    var queries = [root.matchMedia('(max-width: 699px)'), root.matchMedia('(max-width: 899px)')];
+    function onChange() {
+      var next = layoutKey();
+      if (next === lastLayoutKey) return;
+      lastLayoutKey = next;
+      if (router) renderRoute(router.current());
+    }
+    queries.forEach(function (query) {
+      if (!query) return;
+      if (query.addEventListener) query.addEventListener('change', onChange);
+      else if (query.addListener) query.addListener(onChange);
+    });
+  }
+
   function renderRoute(route) {
     if (!store || !main) return;
     closeSearchOverlay();
@@ -318,6 +343,7 @@
       buildShell(); renderRoute(router.current());
     });
     router.start();
+    bindResponsiveLayout();
   }
 
   function isTypingTarget(node) {
