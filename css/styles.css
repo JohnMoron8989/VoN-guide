@@ -1379,7 +1379,7 @@ a.cd-list-card:hover { border-color: var(--accent); }
 }
 
 /* ---------------------------------------------------------------- Fishing */
-.fsh-page { --page-pad: 80px; --pane-w: 460px; padding: 50px 0 90px; }
+.fsh-page { --page-pad: 80px; --pane-w: 460px; padding: 50px 0 90px; overflow-x: clip; }
 .fsh-title-block { display: flex; align-items: flex-end; justify-content: space-between; gap: 40px; margin: 0 80px; }
 .fsh-eyebrow { margin: 0 0 22px; color: var(--accent); font-size: 11px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }
 .fsh-title { margin: 0; font-size: 76px; font-weight: 500; letter-spacing: -.045em; line-height: .95; }
@@ -2311,7 +2311,7 @@ a.cd-list-card:hover { border-color: var(--accent); }
 .md-area-combo .ui-combo-meta { font-size: 11.5px; }
 .md-grid { display: grid; grid-template-columns: minmax(0, 1fr) 470px; align-items: start; gap: 36px; margin-top: 26px; }
 .md-viewer-wrap { min-width: 0; }
-.md-viewer { position: relative; overflow: hidden; border-radius: 24px; background: var(--tile); isolation: isolate; }
+.md-viewer { position: relative; width: 100%; max-width: 100%; overflow: hidden; border-radius: 24px; background: var(--tile); isolation: isolate; }
 .md-viewport { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: pan-y; background: var(--tile); }
 .md-viewport.is-zoomed { cursor: grabbing; touch-action: none; }
 .md-viewport:focus-visible { outline-offset: -3px; }
